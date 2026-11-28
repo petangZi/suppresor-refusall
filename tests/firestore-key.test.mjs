@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluateFirestoreKey, isTtkKey } from '../license-key.mjs';
+import { evaluateFirestoreKey, isTtkKey, isUnverifiableError } from '../license-key.mjs';
 
 test('accepts TTK, TIKI, and TKI key prefixes', () => {
   assert.equal(isTtkKey('TTK-20E5-AB7A-2673'), true);
@@ -51,4 +51,13 @@ test('evaluates the legacy status schema', () => {
   });
   assert.equal(expired.ok, false);
   assert.match(expired.reason, /expired/);
+});
+
+test('separates unreachable backends from invalid keys', () => {
+  assert.equal(isUnverifiableError('Missing or insufficient permissions.'), true);
+  assert.equal(isUnverifiableError('Firestore REST GET https://...: PERMISSION_DENIED'), true);
+  assert.equal(isUnverifiableError('fetch failed'), true);
+  assert.equal(isUnverifiableError('HTTP 503'), true);
+  assert.equal(isUnverifiableError('key tidak ditemukan di Firestore accessKeys: TTK-X'), false);
+  assert.equal(isUnverifiableError('key expired'), false);
 });

@@ -4,6 +4,21 @@ All notable changes to Suppresor Refusall by Redz are documented here.
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [2.15.3] - 2026-11-28
+
+### Fixed
+- Installer no longer reports "License key invalid" when Firestore itself is
+  unreadable. `PERMISSION_DENIED`, `UNAVAILABLE`, timeouts, DNS failures, and
+  5xx are classified as **unverified**, and the install continues with a clear
+  warning. Definitive 404 / expired / malformed keys still fail.
+- `license-key.mjs --verify` exits `3` for unverified backends (0 valid, 1
+  invalid), so the installer can tell the two apart.
+- Runtime gate treats an unreachable license backend as pending/allowed instead
+  of blocked, so a stored TTK key does not lock the plugin when Firestore is
+  down.
+- New `--require-license` flag for operators who want a hard fail on an
+  unreadable backend.
+
 ## [2.15.2] - 2026-11-14
 
 ### Changed

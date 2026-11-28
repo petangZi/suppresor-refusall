@@ -97,6 +97,22 @@ export function isTtkKey(keyStr) {
 function stateFromResult(key, result) {
   const checkedAt = Date.now();
   if (!result.ok) {
+    if (result.unverified) {
+      return {
+        allowed: true,
+        blocked: false,
+        pending: true,
+        origin: 'readonly',
+        tier: 'unverified',
+        uses: 0,
+        usesLeft: 9999,
+        freeLimit: 0,
+        keyRef: key || null,
+        activation: { type: 'firestore', key, id: key || null, tier: 'unverified', exp: null },
+        checkedAt,
+        message: `license server tidak bisa dibaca — jalan unverified: ${result.reason}`,
+      };
+    }
     return {
       allowed: false,
       blocked: true,
@@ -137,6 +153,15 @@ function stateFromResult(key, result) {
 
 const PLAN_DAYS = { daily: 1, weekly: 7, monthly: 30, yearly: 365 };
 
+// Transport and policy failures are not proof that a key is invalid. The
+// installer keeps working in unverified mode when the license backend cannot
+// be read, and only a definitive 404 / bad payload blocks the install.
+const UNVERIFIABLE_RE = /PERMISSION_DENIED|Missing or insufficient permissions|UNAVAILABLE|DEADLINE_EXCEEDED|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|fetch failed|network|socket|timeout|HTTP 429|HTTP 5\d\d/i;
+
+export function isUnverifiableError(message) {
+  return UNVERIFIABLE_RE.test(String(message || ''));
+}
+
 export async function verifyFirestoreKey(keyStr) {
   const key = String(keyStr || '').trim();
   if (!isTtkKey(key)) return { ok: false, reason: 'format key Firestore tidak valid' };
@@ -150,14 +175,23 @@ export async function verifyFirestoreKey(keyStr) {
       try {
         doc = await client.getDocument('accessKeys', key);
       } catch (e) {
-        if (/not found|NOT_FOUND|404/i.test(String(e.message))) {
+        const message = String(e.message || e);
+        if (/not found|NOT_FOUND|404/i.test(message)) {
           return { ok: false, reason: `key tidak ditemukan di Firestore accessKeys: ${key}` };
         }
-        return { ok: false, reason: `Firestore tidak bisa dibaca: ${e.message}` };
+        if (isUnverifiableError(message)) {
+          return { ok: false, unverified: true, reason: `license backend tidak bisa dibaca: ${message}` };
+        }
+        return { ok: false, reason: `Firestore tidak bisa dibaca: ${message}` };
       }
     }
   } catch (e) {
-    return { ok: false, reason: `Firestore client gagal: ${e.message}` };
+    const message = String(e.message || e);
+    return {
+      ok: false,
+      unverified: true,
+      reason: `Firestore client gagal: ${message}`,
+    };
   }
   if (!doc) return { ok: false, reason: `key tidak ditemukan di Firestore accessKeys: ${key}` };
 
@@ -207,8 +241,10 @@ export function readOnlyLicenseState() {
   const key = readLicenseKey();
   if (!key) return stateFromResult(null, { ok: false, reason: 'key belum dimasukkan — jalankan installer dengan --key atau SUPPRESOR_LICENSE_KEY' });
   if (isTtkKey(key)) {
+    // Firestore keys start pending: the backend may be unreachable, and a
+    // transport failure is not proof that the key is invalid.
     return {
-      ...stateFromResult(key, { ok: false, reason: 'menunggu verifikasi Firestore' }),
+      ...stateFromResult(key, { ok: false, unverified: true, reason: 'menunggu verifikasi Firestore' }),
       pending: true,
       message: 'menunggu verifikasi Firestore',
     };
@@ -227,5 +263,7 @@ const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(imp
 if (isMain && process.argv[2] === '--verify') {
   const result = await verifyAnyKey(process.argv[3]);
   console.log(JSON.stringify(result));
-  process.exit(result.ok ? 0 : 1);
+  // 0 = valid, 3 = backend unreachable (unverified install is allowed),
+  // 1 = definitively invalid / expired / missing.
+  process.exit(result.ok ? 0 : result.unverified ? 3 : 1);
 }

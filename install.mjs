@@ -31,7 +31,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createInterface } from "node:readline/promises";
 
-const VERSION = "2.15.2";
+const VERSION = "2.15.3";
 const DEFAULT_REPO = "petangZi/suppresor-refusall";
 const DEFAULT_BRANCH = "main";
 const MANIFEST = ".suppresor-install.json";
@@ -61,6 +61,7 @@ function parseArgs(argv) {
     local: false,
     remote: false,
     verify: true,
+    requireLicense: false,
     mode: "auto",
     doctor: false,
     repair: false,
@@ -88,6 +89,7 @@ function parseArgs(argv) {
       case "--doctor": out.doctor = true; break;
       case "--no-verify":
       case "--skip-verify": out.verify = false; break;
+      case "--require-license": out.requireLicense = true; break;
       case "--help":
       case "-h": out.help = true; break;
       default:
@@ -118,6 +120,7 @@ Options:
   --branch <NAME>   GitHub branch (default: main)
   --mode <v1|v2>    Force config format (default: auto-detect)
   --no-verify       Skip the Firestore license check (offline install)
+  --require-license Fail instead of installing unverified when Firestore is unreachable
   -h, --help        Show this help
 `);
 }
@@ -293,6 +296,20 @@ function runNode(args, cwd) {
     timeout: 60000,
     shell: false,
   });
+}
+
+// The verifier prints one JSON object on stdout. Parse it so the installer can
+// tell "key is wrong" apart from "license backend is unreachable".
+function parseVerifyOutput(text) {
+  for (const line of String(text || "").split("\n").reverse()) {
+    const s = line.trim();
+    if (!s.startsWith("{")) continue;
+    try {
+      const value = JSON.parse(s);
+      if (value && typeof value === "object") return value;
+    } catch { /* not the JSON line */ }
+  }
+  return null;
 }
 
 function renameRetry(from, to) {
@@ -776,11 +793,20 @@ async function main() {
     if (args.verify) {
       log("Verifying license key...");
       const result = runNode([join(stageDir, "license-key.mjs"), "--verify", args.key], stageDir);
-      if (result.status !== 0) {
-        const detail = `${result.stdout || ""}${result.stderr || ""}`.trim();
-        fail(`License key invalid, expired, or not found in Firestore accessKeys.${detail ? `\n${detail}` : ""}\nRun again with --no-verify for an offline install.`);
+      const detail = `${result.stdout || ""}${result.stderr || ""}`.trim();
+      const verdict = parseVerifyOutput(detail);
+      const unreachable = result.status === 3 || result.status === null;
+      if (unreachable) {
+        const reason = verdict?.reason || detail || "license backend tidak merespons";
+        if (args.requireLicense) {
+          fail(`License server unreachable and --require-license is set.\n${reason}`);
+        }
+        warn(`License server unreachable — continuing in unverified mode.\n${reason}`);
+      } else if (result.status !== 0) {
+        fail(`License key invalid, expired, or not found in Firestore accessKeys.${detail ? `\n${detail}` : ""}\nUse --no-verify for an offline install.`);
+      } else {
+        ok("License key verified");
       }
-      ok("License key verified");
     } else {
       warn("License verification skipped (--no-verify)");
     }
