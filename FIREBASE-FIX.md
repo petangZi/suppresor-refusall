@@ -12,7 +12,7 @@ audit langsung ke database produksi pada 2026-10-24.
 | File rules | `firestore.rules` |
 | Target deploy | `firebase.json` (sudah diarahkan ke named database) |
 | Kredensial klien | `firestore-access.json`, `firestore.env`, `.env.firestore` (Web API key + config, bukan service account) |
-| Kredensial admin | tidak ada di repo; `admin/license-private.pem` dan `server/token-key-private.pem` hanya untuk signing lisensi/token |
+| Kredensial admin | tidak ada di repo; `server/token-key-private.pem` hanya untuk signing token; private key lisensi tidak ada di repo ini |
 | Akun CLI saat ini | `aketayaza@gmail.com` — bisa `projects:list`, **tidak bisa** deploy rules |
 
 Aplikasi memakai **named database**. Deploy rules ke `(default)` tidak melindungi
@@ -31,7 +31,7 @@ membuat key palsu (`create 200`). Ruleset final menggabungkan aturan aplikasi de
 aturan lisensi: blok duplikat dihapus, `users` menerima dua bentuk dokumen (profil
 aplikasi dan ledger lisensi), dan `accessKeys` hanya boleh `get` tanpa auth.
 
-Verifikasi ulang kapan saja dengan `node admin/verify-rules.mjs` (7/7 cek).
+Verifikasi ulang kapan saja dengan script verifikasi rules di repo ops privat (7/7 cek).
 
 ```
 release: projects/crafty-joy-d6d0h/releases/cloud.firestore/ai-studio-tikitikifirehub-2c738d85-fa44-4fe8-9139-9a025f0ef977
@@ -159,13 +159,15 @@ kebocoran kunci lisensi (read-only), bukan akses penuh ke database.
 
 ## P1 — Rotasi key dan buang `key` mentah
 
-Script: `admin/rotate-keys.mjs` (dry run default).
+Script: rotate-keys dari repo ops privat (dry run default).
 
 ```bash
 export GOOGLE_APPLICATION_CREDENTIALS=/path/service-account.json
-node admin/rotate-keys.mjs                 # lihat rencana, tidak menulis
-node admin/rotate-keys.mjs --apply         # buat key baru, set lama REVOKED, hapus field key
-node admin/rotate-keys.mjs --apply --delete-old   # hapus dokumen lama, bukan REVOKED
+node rotate-keys.mjs                 # lihat rencana, tidak menulis
+node rotate-keys.mjs --apply         # buat key baru, set lama REVOKED, hapus field key
+node rotate-keys.mjs --apply --delete-old   # hapus dokumen lama, bukan REVOKED
+
+(semua script di atas berada di repo ops privat, bukan di repo publik ini)
 ```
 
 Yang dilakukan: untuk setiap dokumen `status: ACTIVE`, script membuat key baru
@@ -205,7 +207,7 @@ pastikan tidak ada kode yang membaca `key` (grep `fields.key`).
 - [x] create/update/delete → 403
 - [ ] Semua `TTK-*` lama dirotasi, field `key` dihapus
 - [x] `create accessKeys` → 403 (key palsu ditolak)
-- [x] `admin/verify-rules.mjs` → 7/7
+- [x] verifikasi rules (repo ops privat) → 7/7
 - [ ] Key baru didistribusikan ke pemiliknya
 - [ ] Anonymous Auth diputuskan: dinyalakan atau tetap mati
 - [ ] Gate di-deploy dan `SUPPRESOR_GATE_URL` diset

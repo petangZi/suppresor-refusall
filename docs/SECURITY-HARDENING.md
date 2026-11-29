@@ -104,6 +104,6 @@ itu tanpa login. Kalau dokumen berisi `key`/`keyHash`, data itu ikut terbaca.
 ## 4. Verifikasi setelah perubahan
 
 ```bash
-node admin/verify-rules.mjs        # 7/7
+node verify-rules.mjs        # 7/7  (script di repo ops privat)
 node --test tests/gate-express.test.mjs tests/gate-express-ip.test.mjs
 ```

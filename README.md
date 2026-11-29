@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version" src="https://img.shields.io/badge/version-2.15.7-e01f3d">
+  <img alt="Version" src="https://img.shields.io/badge/version-2.15.8-e01f3d">
   <img alt="License" src="https://img.shields.io/badge/license-MIT-22c55e">
   <img alt="Platforms" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Termux-3f3f46">
   <img alt="OpenCode" src="https://img.shields.io/badge/OpenCode-V1%20%2B%20V2-8f1026">
@@ -212,12 +212,24 @@ opencode mcp list        # ✓ suppresor-refusall  connected
 
 ---
 
+## Yang baru di 2.15.8
+
+- **Tooling key issuance dipisah dari repo publik** — folder `admin/` dihapus
+  dari tree dan dari seluruh history. Mint TTK/SRK1, deploy rules, dan probe
+  rules sekarang hidup di repo ops privat. Repo publik gak bisa lagi
+ mint atau memverifikasi key untuk backend hosted.
+- **Teks privat key dipindah** — signing key lisensi dan token gak pernah ada
+  di repo ini; token key tetap di `server/token-key-private.pem` (gitignored).
+- **Tes signed key** cari private key di `SUPPRESOR_PRIVATE_KEY` atau
+  `../suppresor-admin/license-private.pem`, jadi operator bisa jalanin tes
+  penuh tanpa menaruh file sensitif di repo publik.
+
 ## Yang baru di 2.15.7
 
-- **Key bocor dibersih** — contoh di `GUIDE.md` dan `admin/mint-ttk.mjs` pernah
-  memuat key asli. Sekarang placeholder, commit tip ditulis ulang, dan branch
-  remote di-force-push. Key itu dianggap **burned**: jangan dipakai, mint key
-  baru dengan `node admin/mint-ttk.mjs --generate --apply`.
+- **Key bocor dibersih** — contoh di `GUIDE.md` dan tooling key pernah memuat
+  key asli. Sekarang placeholder, commit tip ditulis ulang, dan branch remote
+  di-force-push. Key itu dianggap **burned**: jangan dipakai, issue key baru
+  dari repo ops privat.
 - **Secret scan test** — `tests/no-secrets.test.mjs` menyapu file ter-track
   dan seluruh diff history untuk GitHub token, TTK/SRK1 key, dan private key
   block. Cuma fixture yang sudah direvoke (`tests/fixtures/retired-keys.txt`)
@@ -225,11 +237,9 @@ opencode mcp list        # ✓ suppresor-refusall  connected
 
 ## Yang baru di 2.15.6
 
-- **`admin/mint-ttk.mjs`** — bikin/perbaiki dokumen `accessKeys/{key}` di
-  Firestore buat key TTK. Semua key balas 404 sekarang, jadi key yang tersimpan
-  gak bisa divalidasi dan runtime gate nge-block. Dry run default, `--apply`
-  nulis via service account, `--write-local` sekalian nyimpen key ke
-  `~/.config/opencode/.suppresor-key`.
+- **Tooling buat dokumen `accessKeys/{key}`** — bikin/perbaiki dokumen key TTK
+  di Firestore. Semua key balas 404 sekarang, jadi key yang tersimpan gak bisa
+  divalidasi dan runtime gate nge-block. Sekarang script-nya privat.
 
 ## Yang baru di 2.15.5
 

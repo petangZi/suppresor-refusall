@@ -4,17 +4,42 @@ All notable changes to Suppresor Refusall by Redz are documented here.
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [2.15.8] - 2026-11-29
+
+### Removed
+- `admin/` is gone from the repository tree and from every commit in the
+  rewritten history. Key issuance, rules deployment, and rules verification
+  live in a private ops repo (`petangZi/suppresor-admin`, private). Nothing in
+  the public repo can mint or validate a key for the hosted backend.
+- `package.json` scripts `rules:deploy`, `rules:verify`, `keys:rotate`, and
+  `keys:mint` are gone.
+- `admin/license-private.pem` entries dropped from `.gitignore` and
+  `.dockerignore`; the folder no longer exists.
+
+### Changed
+- Signed-key tests read the private key from `SUPPRESOR_PRIVATE_KEY` or
+  `../suppresor-admin/license-private.pem`, so the sensitive file stays outside
+  the public repo and the full suite can still run on the operator machine.
+- Docs (`GUIDE.md`, `FIREBASE-FIX.md`, `STATUS.md`, `docs/SECURITY-HARDENING.md`,
+  `CHANGELOG.md`) point at the private ops tooling instead of shipped admin
+  scripts.
+
+### Note
+- The rewrite changes every commit SHA. GitHub keeps unreachable objects for a
+  while, so older tooling can still be fetched by SHA. It is inert without the
+  service account and the private key, and neither was ever in this repository.
+
 ## [2.15.7] - 2026-11-29
 
 ### Fixed
 - Removed a live license key that was written into `GUIDE.md` and
-  `admin/mint-ttk.mjs` as an example. The key was pushed to the public
+  `mint-ttk.mjs` (repo ops privat) as an example. The key was pushed to the public
   repository in 2.15.6. Both files now use the `TTK-XXXX-XXXX-XXXX`
   placeholder, the tip commit was rewritten, and the remote branch was force
   pushed so the key no longer exists in the tracked history.
 - The old commit stays reachable by SHA on GitHub as an unreachable object, so
   that key is burned: it must not be issued. Mint a fresh key with
-  `admin/mint-ttk.mjs --generate --apply`.
+  script mint di repo ops privat.
 
 ### Added
 - `tests/no-secrets.test.mjs`: scans tracked files and the full diff history
@@ -24,7 +49,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [2.15.6] - 2026-11-29
 
 ### Added
-- `admin/mint-ttk.mjs`: creates or repairs the Firestore `accessKeys/{key}`
+- `mint-ttk.mjs` (repo ops privat): creates or repairs the Firestore `accessKeys/{key}`
   document for a TTK key. The live database answered 404 for every key id, so
   stored keys could not be validated and the runtime gate blocked them.
   Dry run by default, `--apply` writes through the service account path,
@@ -348,7 +373,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   for the named database.
 - `firestore.rules`: `accessKeys` exact-document `get` is public again; list,
   runQuery, create, update, and delete stay closed. Deployed to the named database.
-  `admin/verify-rules.mjs` now checks public exact-doc get and passes 9/9.
+  `verify-rules.mjs` (repo ops privat) now checks public exact-doc get and passes 9/9.
 
 ### Verified
 - `TTK-25A0-4906-4AEA` -> Firestore read OK, installer exit 0.
@@ -440,7 +465,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - `license.activateDevice()` now tries the gate first (`activation.type: gateway`)
   and only falls back to Firestore when the gate is unreachable. Plugin forwards
   gateway activations as `licenseKey` on sessions.
-- `admin/verify-rules.mjs` grew to 9 checks: unauthenticated get, authenticated get,
+- `verify-rules.mjs` (repo ops privat) grew to 9 checks: unauthenticated get, authenticated get,
   `accessKeysPrivate` denial, ledger create/increment.
 
 ### Changed
@@ -585,14 +610,14 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   privileged-field guard.
 
 ### Added
-- `admin/verify-rules.mjs` — live probe of the deployed rules: enumeration, list,
+- `verify-rules.mjs` (repo ops privat) — live probe of the deployed rules: enumeration, list,
   fake-key create, key get, anonymous auth, ledger create and increment. Exits 1 on
   failure so it can gate a deploy.
 
 ### Verified live
 - Anonymous auth is enabled; free-tier ledger runs server-side: 16 sessions returned
   `origin: server` with uses 1..15 allowed and the 16th blocked.
-- `node admin/verify-rules.mjs` → 7/7.
+- `node verify-rules.mjs` (repo ops privat) → 7/7.
 
 ## [2.3.1] - 2026-10-24
 
@@ -666,8 +691,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   validation work fully offline, verified against a public key embedded in
   `license.mjs`. Firebase auth being disabled or unreachable no longer blocks paid
   activation. Payload: `{ v, id, tier, dev, iat, exp }`; `exp: 0` means lifetime.
-- **`admin/keytool.mjs`** — admin-only minting/verification (`mint --days 365
-  --devices 5`, `verify <KEY>`). Private key in `admin/license-private.pem` (mode
+- **`keytool.mjs` (repo ops privat)** — admin-only minting/verification (`mint --days 365
+  --devices 5`, `verify <KEY>`). Private key in `license-private.pem` (repo ops privat) (mode
   0600); neither file is shipped by `install.sh`.
 - **Tamper detection** — `.suppresor-install` marker plus `.suppresor-uses` shadow
   counter. Deleting one state file is recovered from the other; deleting both is

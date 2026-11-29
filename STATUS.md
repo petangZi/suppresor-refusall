@@ -205,7 +205,7 @@ Terverifikasi live:
 - gate + bridge: ROOT root, VIP pro, SUPPORTER device kedua 403, heartbeat 200
 - aktivasi lewat gate: VIP key → `activation.type: gateway`
 - rules: enumerasi 403, get tanpa auth 403, get dengan anon 200, private 403,
-  ledger create/increment 200 → `admin/verify-rules.mjs` 9/9
+  ledger create/increment 200 → verifikasi rules (repo ops privat) 9/9
 
 Temuan yang perlu ditutup di web:
 

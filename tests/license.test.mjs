@@ -9,13 +9,20 @@ import { createPrivateKey, sign } from 'node:crypto';
 
 const pluginDir = dirname(dirname(fileURLToPath(import.meta.url)));
 const licenseUrl = pathToFileURL(join(pluginDir, 'license.mjs')).href;
-let privatePem = null;
-try {
-  privatePem = readFileSync(join(pluginDir, 'admin', 'license-private.pem'), 'utf8');
-} catch {
-  /* signed-key tests skip without the admin private key */
+function privateKeyPath() {
+  if (process.env.SUPPRESOR_PRIVATE_KEY) return process.env.SUPPRESOR_PRIVATE_KEY;
+  return join(pluginDir, '..', 'suppresor-admin', 'license-private.pem');
 }
-const testSigned = privatePem ? test : (name, fn) => test(name, { skip: 'admin/license-private.pem missing' }, fn);
+
+function loadPrivatePem() {
+  try {
+    return readFileSync(privateKeyPath(), 'utf8');
+  } catch {
+    return null;
+  }
+}
+const privatePem = loadPrivatePem();
+const testSigned = privatePem ? test : (name, fn) => test(name, { skip: 'license private key not available' }, fn);
 
 let seq = 0;
 

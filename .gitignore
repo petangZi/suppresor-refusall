@@ -1,4 +1,3 @@
-admin/license-private.pem
 .firestore-client-token.json
 .suppresor-*
 server/token-key-private.pem

@@ -9,13 +9,20 @@ import { createPrivateKey, createPublicKey, sign, verify } from 'node:crypto';
 import { installTokenKeys } from './gate-fixtures.mjs';
 
 const pluginDir = dirname(dirname(fileURLToPath(import.meta.url)));
-let licensePriv = null;
-try {
-  licensePriv = readFileSync(join(pluginDir, 'admin', 'license-private.pem'), 'utf8');
-} catch {
-  /* signed-license tests skip without the admin private key */
+function privateKeyPath() {
+  if (process.env.SUPPRESOR_PRIVATE_KEY) return process.env.SUPPRESOR_PRIVATE_KEY;
+  return join(pluginDir, '..', 'suppresor-admin', 'license-private.pem');
 }
-const testSigned = licensePriv ? test : (name, fn) => test(name, { skip: 'admin/license-private.pem missing' }, fn);
+
+function loadPrivatePem() {
+  try {
+    return readFileSync(privateKeyPath(), 'utf8');
+  } catch {
+    return null;
+  }
+}
+const licensePriv = loadPrivatePem();
+const testSigned = licensePriv ? test : (name, fn) => test(name, { skip: 'license private key not available' }, fn);
 const tokenKeys = installTokenKeys();
 const tokenPub = createPublicKey(tokenKeys.publicKey);
 

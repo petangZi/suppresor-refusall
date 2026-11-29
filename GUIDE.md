@@ -206,39 +206,25 @@ Startup screen:
 | `SUPPRESOR_IDLE_TTL_MS` | full-mode auto-clear (default 30000) |
 | `SUPPRESOR_SKIP_IDLE` | `1` disables the idle screen entirely |
 
-### Minting keys (admin only)
+### License keys (operator side)
 
-The private key is `admin/license-private.pem` (mode 0600) and is never shipped by
-`install.sh`.
+Key issuance is not part of this repository. The tooling that mints TTK and
+SRK1 keys, deploys `firestore.rules`, and probes the live rules lives in a
+private ops repo (`petangZi/suppresor-admin`, private) and is never published
+here. Nothing in this repo can mint a license for the hosted backend.
 
-```bash
-node admin/keytool.mjs mint --id SRK-CUSTOMER-001 --days 365 --devices 5
-node admin/keytool.mjs verify SRK1.eyJ2Ijox...
-```
+What the plugin needs to validate a key:
 
-Publish only the public key (already embedded in `license-key.mjs`). Rotating the
-keypair means editing `PUBLIC_KEY_PEM` in `license-key.mjs` and reissuing keys.
+- `TTK-*` keys are read from Firestore at `accessKeys/{key}`. The document must
+  exist and must not be expired or used up. The read path is exact-document
+  only — no list, no query.
+- `SRK1.*` keys are signed payloads verified offline against the public key
+  embedded in `license-key.mjs`.
 
-TTK keys live in Firestore at `accessKeys/{key}` and are read directly by the
-plugin. If that document is missing, the key cannot be validated and the
-runtime gate blocks it. Create or repair the document with:
-
-```bash
-# dry run — prints the document, writes nothing
-node admin/mint-ttk.mjs --key TTK-XXXX-XXXX-XXXX --plan yearly --tier pro
-
-# write it (service account needs roles/datastore.user or Owner)
-GOOGLE_APPLICATION_CREDENTIALS=/path/sa.json \
-  node admin/mint-ttk.mjs --key TTK-XXXX-XXXX-XXXX --plan yearly --tier pro --apply
-
-# write it and store the key on this machine too
-GOOGLE_APPLICATION_CREDENTIALS=/path/sa.json \
-  node admin/mint-ttk.mjs --key TTK-XXXX-XXXX-XXXX --plan yearly --tier pro --apply --write-local
-```
-
-The script prints the document, writes it through the service account path, then
-re-reads it with the public API key to prove the plugin can validate the key.
-Use `--generate` to mint a random key instead of supplying one.
+Key state lives outside the repository: `<config>/.suppresor-key` (mode 0600),
+where `<config>` is `OPENCODE_CONFIG_DIR` or `~/.config/opencode`. One file is
+read by the OpenCode plugin, every Tiki agent, and the Antigravity MCP server,
+so a key is entered once and applies everywhere.
 
 ### Firestore (optional)
 
