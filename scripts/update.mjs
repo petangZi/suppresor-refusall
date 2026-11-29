@@ -670,6 +670,12 @@ Targets:
   opencode     re-runs the universal installer with --repair
   antigravity  rebuilds the native Antigravity plugin bundle
   stack:*      rewrites the recorded SOUL.md / AGENTS.md / CLAUDE.md files
+
+States:
+  current     version matches and the file content matches the published one
+  drifted     version matches but the file content differs
+  outdated    installed version is older than the published one
+  ahead       installed version is newer than the published one
 `);
 }
 
