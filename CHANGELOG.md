@@ -4,6 +4,24 @@ All notable changes to Suppresor Refusall by Redz are documented here.
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [2.15.4] - 2026-11-29
+
+### Added
+- Antigravity installer: `stacks/install-antigravity.sh` and
+  `stacks/install-antigravity.ps1`. Builds a native Antigravity plugin bundle
+  (`plugin.json`, `rules/AGENTS.md`, `mcp_config.json`, `skills/bigtiki/`) and
+  installs it with `agy plugin install`.
+- Three modes: global plugin, `--workspace` for
+  `.agents/plugins/suppresor-refusall`, and `--mcp-only` for `agy mcp add`.
+- `--key` writes the license key to the MCP state directory; `--uninstall`
+  removes plugin, bundle, and global MCP entry; `--no-install` builds only.
+- Bundle is staged and validated with `agy plugin validate --strict` before an
+  atomic swap, so a failed build leaves the previous bundle intact.
+- Compact BIGTIKI skill (3.7 KB) that fits Antigravity's 24 KB skill-body
+  limit, with the full prompt bundled under `references/agent-tiki.md`.
+- Tests: `tests/antigravity-stack.test.mjs` covers bundle build, workspace
+  install, uninstall, and help.
+
 ## [2.15.3] - 2026-11-28
 
 ### Fixed

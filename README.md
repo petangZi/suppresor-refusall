@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version" src="https://img.shields.io/badge/version-2.15.3-e01f3d">
+  <img alt="Version" src="https://img.shields.io/badge/version-2.15.4-e01f3d">
   <img alt="License" src="https://img.shields.io/badge/license-MIT-22c55e">
   <img alt="Platforms" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Termux-3f3f46">
   <img alt="OpenCode" src="https://img.shields.io/badge/OpenCode-V1%20%2B%20V2-8f1026">
@@ -118,6 +118,50 @@ cp -a ~/.config/opencode ~/.config/opencode.bak
 
 ---
 
+## Antigravity (IDE + CLI)
+
+Antigravity tidak memuat `plugin.js` OpenCode. Installer ini membuat **plugin
+native Antigravity** berisi tiga komponen: rules refusal suppression, MCP
+server (status/toggle/theme), dan skill **BIGTIKI**. Satu plugin berlaku untuk
+IDE, GUI, dan `agy` CLI karena semuanya membaca `~/.gemini/config/plugins/`.
+
+```bash
+git clone https://github.com/petangZi/suppresor-refusall
+cd suppresor-refusall
+./stacks/install-antigravity.sh
+```
+
+Opsi:
+
+```bash
+./stacks/install-antigravity.sh --workspace /path/to/project   # scope project
+./stacks/install-antigravity.sh --mcp-only                     # MCP saja
+./stacks/install-antigravity.sh --key TTK-XXXX-XXXX-XXXX       # tulis license key
+./stacks/install-antigravity.sh --uninstall
+```
+
+Windows PowerShell:
+
+```powershell
+.\stacks\install-antigravity.ps1
+```
+
+Verifikasi:
+
+```bash
+agy plugin list
+agy
+```
+
+Di sesi `agy`, `/mcp` menampilkan server plugin dan skill `bigtiki` muncul di
+daftar skill. Untuk mode `--mcp-only`, cek dengan `agy mcp list`. Prasyarat:
+Node.js 18+ dan Antigravity CLI `agy`.
+
+Detail path, opsi workspace, dan troubleshooting ada di
+[`stacks/README.md`](stacks/README.md).
+
+---
+
 ## Prompt buat AI
 
 Tempel blok ini ke AI assistant kalau mau instalasi dibantu dari nol:
@@ -167,6 +211,20 @@ opencode mcp list        # ✓ suppresor-refusall  connected
 5. Pilih agent **BIGTIKI** di agent list (default). Tiki lain cuma subagent.
 
 ---
+
+## Yang baru di 2.15.4
+
+- **Installer Antigravity** — `stacks/install-antigravity.sh` dan
+  `install-antigravity.ps1` membuat plugin native Antigravity (rules + MCP +
+  skill BIGTIKI) lalu memasangnya dengan `agy plugin install`.
+- **Tiga mode** — plugin global, `--workspace` untuk `.agents/plugins/` per
+  project, dan `--mcp-only` untuk registrasi MCP saja. Ada `--uninstall`,
+  `--key`, dan `--no-install`.
+- **Validasi sebelum pasang** — bundle di-stage, dicek dengan
+  `agy plugin validate --strict`, lalu ditukar atomik. Kalau validasi gagal,
+  bundle lama tetap utuh.
+- **Skill BIGTIKI** — prompt ringkas 3,7 KB (batas loader Antigravity 24 KB)
+  plus prompt penuh di `references/agent-tiki.md`.
 
 ## Yang baru di 2.15.3
 
@@ -220,6 +278,7 @@ opencode mcp list        # ✓ suppresor-refusall  connected
 | Theme | `suppresor-red` (merah) |
 | Agent Tiki | 5 mode: base, prompter, coder, architect, BIGTIKI; target gate + work mode SIGAP |
 | Agent stacks | Hermes `SOUL.md`, Codex `AGENTS.md`, Claude `CLAUDE.md`, OpenCode `AGENTS.md` |
+| Antigravity | Plugin native (rules + MCP + skill BIGTIKI) via `stacks/install-antigravity.sh` |
 
 ---
 
