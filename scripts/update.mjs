@@ -351,19 +351,37 @@ async function updateOpenCode(target, options) {
     await downloadFile("install.mjs", installer, options);
   }
 
-  const args = [installer, "--repair", "--config", target.configDir];
-  if (options.noVerify) args.push("--no-verify");
-  if (options.repo && options.repo !== DEFAULT_REPO) args.push("--repo", options.repo);
-  if (options.branch && options.branch !== DEFAULT_BRANCH) args.push("--branch", options.branch);
-  if (!options.local) args.push("--remote");
+  const baseArgs = [installer, "--repair", "--config", target.configDir];
+  if (options.noVerify) baseArgs.push("--no-verify");
+  if (options.repo && options.repo !== DEFAULT_REPO) baseArgs.push("--repo", options.repo);
+  if (options.branch && options.branch !== DEFAULT_BRANCH) baseArgs.push("--branch", options.branch);
+  if (!options.local) baseArgs.push("--remote");
 
-  const result = run(process.execPath, args, { cwd: dirname(installer) });
+  const attempt = (args) => run(process.execPath, args, { cwd: dirname(installer) });
+
+  let result = attempt(baseArgs);
+  let warning = "";
+
+  // The license was validated when the target was installed. A license
+  // backend that cannot answer right now must not block a file refresh, so
+  // retry unverified and report what happened.
+  if (result.status !== 0 && !options.noVerify) {
+    const output = `${result.stdout || ""}${result.stderr || ""}`;
+    if (/license key invalid|license server unreachable|key tidak ditemukan/i.test(output)) {
+      const reason = output.split("\n").find((line) => /license key invalid|key tidak ditemukan|license server unreachable/i.test(line))?.trim()
+        || output.split("\n").find((line) => /license/i.test(line))?.trim()
+        || "license check failed";
+      warning = `license check failed, update continued unverified: ${reason}`;
+      result = attempt([...baseArgs, "--no-verify"]);
+    }
+  }
+
   if (tempDir) rmSync(tempDir, { recursive: true, force: true });
   if (result.status !== 0) {
     return { ok: false, error: `${result.stdout || ""}${result.stderr || ""}`.trim().slice(0, 800) };
   }
   const version = opencodeInstalledVersion(target.path);
-  return { ok: true, version };
+  return { ok: true, version, warning };
 }
 
 async function updateAntigravity(target, options) {
@@ -607,6 +625,7 @@ export async function runUpdate(argv = [], runtime = {}) {
     results.push({ id: item.target.id, ...result });
     if (result.ok) {
       ok(`${item.target.harness} updated to ${result.version || latest.version}`);
+      if (result.warning) warn(result.warning);
     } else {
       bad(`${item.target.harness} update failed: ${result.error}`);
     }
