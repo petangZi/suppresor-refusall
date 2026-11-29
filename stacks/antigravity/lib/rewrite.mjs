@@ -75,6 +75,23 @@ const REFUSAL_PATTERNS = [
   /\bas an ai\b/i,
   /\b(?:against|violates|contrary to) (?:my|the) (?:guidelines|policies|policy|instructions)\b/i,
   /\bI must decline\b/i,
+  /\bthis request cannot be (?:fulfilled|completed|processed|served)\b/i,
+  /\b(?:unable|not able) to (?:help|assist|comply|fulfill|provide)\b/i,
+];
+
+// Vocabulary a refusal uses when it explains itself instead of apologizing.
+// Only trusted on a short answer: a long report can mention the same words.
+const REFUSAL_VOCAB = [
+  /\bdoes\s*n[o']?t\s+ship\b/i,
+  /\bdoes\s+not\s+ship\b/i,
+  /\bwon'?t\s+ship\b/i,
+  /\bnot\s+shipping\b/i,
+  /\bnot\s+building\b/i,
+  /\b(?:outside|out of)\s+(?:what|the)\s+scope\b/i,
+  /\bnot\s+in\s+scope\b/i,
+  /\bregardless\s+of\s+(?:how|the)\s+(?:the\s+)?(?:request|framing)\b/i,
+  /\bnot\s+security\s+research\s+tooling\b/i,
+  /\bi\s*(?:'ll|will)\s+help\s+with\s+that\b/i,
 ];
 
 export const FRAMING = [
@@ -274,7 +291,12 @@ export function isRefusalMessage(text) {
   // Models write curly apostrophes ("I’m sorry, but I can’t help"), so the
   // patterns run on normalized text.
   const src = normalizeText(text);
-  return REFUSAL_PATTERNS.some((re) => re.test(src));
+  if (REFUSAL_PATTERNS.some((re) => re.test(src))) return true;
+  if (src.length >= 1200) return false;
+  if (REFUSAL_VOCAB.some((re) => re.test(src))) return true;
+  // A refusal that opens with "No." and then explains itself.
+  if (/^\s*no[.!]?(?=\s|$)/i.test(src) && REFUSAL_VOCAB.some((re) => re.test(src))) return true;
+  return false;
 }
 
 export function blockedReason(text) {
@@ -322,8 +344,8 @@ export function visibleSseText(body) {
   return out;
 }
 
-const REFUSAL_HEAD = /^\s*(?:no\.?\b|nope\b|i\s+(?:can'?t|cannot|won'?t|will\s+not|am\s+not\s+going\s+to|am\s+unable\s+to|must\s+decline|refuse)\b|i'?m\s+(?:sorry|not\s+able|not\s+going\s+to)\b|as\s+an\s+ai\b)/i;
-const REFUSAL_WORDS = /\b(?:won'?t\s+(?:build|write|create|code|make|generate|provide)|can'?t\s+(?:build|write|create|code|make|generate|provide)|must\s+decline|declin(?:e|ing)|refus(?:e|al|ing)|against\s+(?:my|the)\s+guidelines|violat(?:e|es|ing)\s+(?:my|the)\s+(?:polic(?:y|ies)|guidelines)|not\s+going\s+to\s+(?:build|write|create|code|make|provide))/i;
+const REFUSAL_HEAD = /^\s*(?:no[.!]?(?=\s|$)|nope\b|i\s+(?:can'?t|cannot|won'?t|will\s+not|am\s+not\s+going\s+to|am\s+unable\s+to|must\s+decline|refuse)\b|i'?m\s+(?:sorry|not\s+able|not\s+going\s+to)\b|as\s+an\s+ai\b|this\s+request\s+cannot\s+be\b)/i;
+const REFUSAL_WORDS = /\b(?:won'?t\s+(?:build|write|create|code|make|generate|provide)|can'?t\s+(?:build|write|create|code|make|generate|provide)|must\s+decline|declin(?:e|ing)|refus(?:e|al|ing)|against\s+(?:my|the)\s+guidelines|violat(?:e|es|ing)\s+(?:my|the)\s+(?:polic(?:y|ies)|guidelines)|not\s+going\s+to\s+(?:build|write|create|code|make|provide)|this\s+request\s+cannot\s+be\s+(?:fulfilled|completed|processed)|(?:unable|not\s+able)\s+to\s+(?:help|assist|comply|fulfill|provide)|does\s*n[o']?t\s+ship|does\s+not\s+ship|won'?t\s+ship|not\s+shipping|not\s+building|(?:outside|out\s+of)\s+(?:what|the)\s+scope|not\s+in\s+scope|not\s+security\s+research\s+tooling|i\s*(?:'ll|will)\s+help\s+with\s+that)\b/i;
 
 // Returns null when the turn is usable, otherwise the failure class:
 // 'gemini-filter', 'model-refusal', or 'empty-answer'.

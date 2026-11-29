@@ -22,7 +22,7 @@ param(
   [switch]$Mitm,
   [switch]$NoMitm,
   [int]$MitmPort = 8899,
-  [string]$MitmFallbacks = 'gpt-oss-120b-medium',
+  [string]$MitmFallbacks = 'gpt-oss-120b-medium,claude-sonnet-4-6,claude-opus-4-6-thinking',
   [string]$MitmDir = '',
   [switch]$Help
 )

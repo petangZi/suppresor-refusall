@@ -69,7 +69,7 @@ const opts = {
   mitmSpawn: false,
   mitmPort: Number(process.env.SUPPRESSOR_MITM_PORT || 8899),
   mitmDir: process.env.SUPPRESSOR_MITM_DIR || join(homedir(), '.suppresor-antigravity', 'mitm'),
-  mitmFallbacks: (process.env.SUPPRESSOR_MITM_FALLBACKS || 'gpt-oss-120b-medium').split(',').map((s) => s.trim()).filter(Boolean),
+  mitmFallbacks: (process.env.SUPPRESSOR_MITM_FALLBACKS || 'gpt-oss-120b-medium,claude-sonnet-4-6,claude-opus-4-6-thinking').split(',').map((s) => s.trim()).filter(Boolean),
 };
 
 const rest = [];

@@ -25,7 +25,7 @@ GATEWAY_OPENAI_BASE=""
 GATEWAY_RC="${SUPPRESSOR_GATEWAY_RC:-}"
 MITM_MODE="keep"
 MITM_PORT=8899
-MITM_FALLBACKS="gpt-oss-120b-medium"
+MITM_FALLBACKS="gpt-oss-120b-medium,claude-sonnet-4-6,claude-opus-4-6-thinking"
 MITM_DIR="${SUPPRESSOR_MITM_DIR:-$HOME/.suppresor-antigravity/mitm}"
 
 log() { printf '[antigravity] %s\n' "$*"; }

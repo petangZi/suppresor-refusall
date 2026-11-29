@@ -213,8 +213,10 @@ node ~/.gemini/config/plugins/suppresor-refusall/bin/agy-safe.mjs --mitm-spawn "
 
 Block di path ini datang dari server: `AGY_CLI_DISABLE_SAFETY_FILTERING` tidak
 mengubah hasilnya, dan backend signed-in menolak field `safetySettings`. Yang
-bekerja: rewrite request + retry di model lain (`gpt-oss-120b-medium` default).
-Detail lengkap ada di [`stacks/README.md`](stacks/README.md).
+bekerja: rewrite request + retry di model lain (`gpt-oss-120b-medium`,
+`claude-sonnet-4-6`, `claude-opus-4-6-thinking`). Catatan: pada prompt hard,
+backend ini tetap bisa menolak di level model karena tidak ada `BLOCK_NONE`
+di sana — path deterministik tetap Gemini API + `GEMINI_API_KEY`.
 
 Windows PowerShell:
 

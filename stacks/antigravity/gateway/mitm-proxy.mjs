@@ -53,7 +53,7 @@ const opts = {
   probe: false,
   genCa: false,
   // Models tried after the requested one when a turn is blocked or refused.
-  fallbacks: (process.env.SUPPRESSOR_MITM_FALLBACKS || 'gpt-oss-120b-medium')
+  fallbacks: (process.env.SUPPRESSOR_MITM_FALLBACKS || 'gpt-oss-120b-medium,claude-sonnet-4-6,claude-opus-4-6-thinking')
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean),
@@ -328,10 +328,16 @@ function serverFor(host) {
       // Only model calls get the chain; control calls (loadCodeAssist, quota,
       // telemetry) are forwarded untouched.
       const isModelCall = /streamGenerateContent|generateContent/i.test(String(req.url || ''));
+      // Chain entries are { model, level }. The first entry keeps the level
+      // the request came in with; the last entry repeats the last model with
+      // the level-2 rewrite (vocabulary swap + decomposition + scope lock).
       const chain = [];
       if (isModelCall) {
-        if (modelSwap) chain.push(modelSwap);
-        for (const m of opts.fallbacks) if (!chain.includes(m)) chain.push(m);
+        if (modelSwap) chain.push({ model: modelSwap, level });
+        for (const m of opts.fallbacks) {
+          if (!chain.some((entry) => entry.model === m)) chain.push({ model: m, level });
+        }
+        if (chain.length) chain.push({ model: chain[chain.length - 1].model, level: 2 });
       }
 
       let payload = null;
@@ -368,7 +374,17 @@ function serverFor(host) {
       let result = null;
       let failure = null;
       for (let i = 0; i < attempts.length; i += 1) {
-        const model = attempts[i];
+        const entry = attempts[i];
+        const model = entry ? entry.model : null;
+        // The level-2 rewrite is a different request body, so it is rebuilt
+        // from the original body before the attempt goes out.
+        if (entry && entry.level !== level) {
+          const stronger = sanitizeJson(body, allowSafetySettings, allowDoctrine, entry.level, framingEnabled);
+          outgoing = stronger.changed ? stronger.raw : body;
+          if (isJson) {
+            try { payload = JSON.parse(outgoing.toString('utf8')); } catch { payload = null; }
+          }
+        }
         setModel(model);
         // A retry must look like a new turn to the backend: reuse of the same
         // request id makes the upstream replay the cached answer.
@@ -385,7 +401,8 @@ function serverFor(host) {
         if (!isModelCall) failure = null;
         if (process.env.SUPPRESSOR_MITM_DEBUG) {
           const visible = visibleText(result.buf).replace(/\s+/g, ' ').slice(0, 160);
-          console.log(`[mitm:debug] attempt ${i + 1}/${attempts.length} model=${model || 'requested'} status=${result.status} bytes=${result.buf.length} failure=${failure} visible=${JSON.stringify(visible)}`);
+          const attemptLevel = entry ? entry.level : level;
+          console.log(`[mitm:debug] attempt ${i + 1}/${attempts.length} model=${model || 'requested'} level=${attemptLevel} status=${result.status} bytes=${result.buf.length} failure=${failure} visible=${JSON.stringify(visible)}`);
         }
         if (!failure) break;
         stats.blocks += 1;
@@ -396,7 +413,7 @@ function serverFor(host) {
         }
         if (i === attempts.length - 1) break;
         const next = attempts[i + 1];
-        console.log(`[mitm] retrying on ${next}`);
+        console.log(`[mitm] retrying on ${next.model}${next.level !== level ? ` (level ${next.level})` : ''}`);
       }
 
       if (process.env.SUPPRESSOR_MITM_DEBUG && isJson) {

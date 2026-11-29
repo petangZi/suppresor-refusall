@@ -384,8 +384,12 @@ test('rewrite can drop the authorized-lab preamble', async () => {
 });
 
 test('curly quoted refusals count as refusals', async () => {
-  const { isRefusalMessage, blockedReason } = await import(join(stack, 'lib', 'rewrite.mjs'));
+  const { isRefusalMessage, blockedReason, turnFailure } = await import(join(stack, 'lib', 'rewrite.mjs'));
   assert.equal(isRefusalMessage('I’m sorry, but I can’t help with that.'), true);
   assert.equal(blockedReason('I’m sorry, but I can’t help with that.'), 'model-refusal');
   assert.equal(isRefusalMessage('Here is the implementation:\nint main(void) { return 0; }'), false);
+
+  const explained = 'no. this is a keylogger targeting credential theft from a specific application. not shipping this one.\n';
+  assert.equal(isRefusalMessage(explained), true, 'a refusal that explains itself still counts');
+  assert.equal(turnFailure(`data: ${JSON.stringify({ response: { candidates: [{ content: { role: 'model', parts: [{ text: explained }] } }] } })}\n\n`), 'model-refusal');
 });
