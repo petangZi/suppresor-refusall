@@ -19,6 +19,11 @@ param(
   [string]$GatewayApiKey = '',
   [string]$GatewayOpenAiBase = '',
   [string]$GatewayProfile = '',
+  [switch]$Mitm,
+  [switch]$NoMitm,
+  [int]$MitmPort = 8899,
+  [string]$MitmFallbacks = 'gpt-oss-120b-medium',
+  [string]$MitmDir = '',
   [switch]$Help
 )
 
@@ -55,6 +60,13 @@ Options:
   -GatewayApiKey <KEY>      Gemini API key for the gateway upstream
   -GatewayOpenAiBase <url>  OpenAI-compatible upstream for the gateway
   -GatewayProfile <path>    PowerShell profile to patch (default: $PROFILE)
+  -Mitm               Route Antigravity through the local TLS interception proxy
+                      (signed-in backend, no Gemini API key needed)
+  -NoMitm             Remove the mitm routing from the PowerShell profile
+  -MitmPort <n>       Mitm proxy port (default: 8899)
+  -MitmFallbacks <list>  Models tried after a blocked turn
+                      (default: gpt-oss-120b-medium)
+  -MitmDir <path>     CA + cert directory (default: ~/.suppresor-antigravity/mitm)
   -Help               Show this help
 
 Examples:
@@ -64,6 +76,8 @@ Examples:
   .\stacks\install-antigravity.ps1 -Key TTK-XXXX-XXXX-XXXX
   .\stacks\install-antigravity.ps1 -Gateway -GatewayUpstream openai -GatewayOpenAiBase http://127.0.0.1:11434/v1
   .\stacks\install-antigravity.ps1 -NoGateway
+  .\stacks\install-antigravity.ps1 -Mitm
+  .\stacks\install-antigravity.ps1 -NoMitm
   .\stacks\install-antigravity.ps1 -Uninstall
 '@ | Write-Host
 }
@@ -89,12 +103,13 @@ if ($Uninstall) {
     & agy mcp remove suppresor-refusall 2>$null | Out-Null
   }
   Disable-Gateway $Bundle
+  Disable-Mitm $Bundle
   if (Test-Path $Bundle) { Remove-Item $Bundle -Recurse -Force }
   if ($Workspace) {
     $wsPlugin = Join-Path $Workspace '.agents\plugins\suppresor-refusall'
     if (Test-Path $wsPlugin) { Remove-Item $wsPlugin -Recurse -Force }
   }
-  Write-Host '[antigravity] removed plugin, bundle, gateway routing, and MCP entry'
+  Write-Host '[antigravity] removed plugin, bundle, gateway routing, mitm routing, and MCP entry'
   exit 0
 }
 
@@ -106,6 +121,9 @@ if ([int]$nodeMajor -lt 18) { throw "Node.js 18+ required, found $(& $Node -v)" 
 
 $script:GatewayBegin = '# >>> suppresor-refusall gateway >>>'
 $script:GatewayEnd = '# <<< suppresor-refusall gateway <<<'
+$script:MitmBegin = '# >>> suppresor-refusall mitm >>>'
+$script:MitmEnd = '# <<< suppresor-refusall mitm <<<'
+if (-not $MitmDir) { $MitmDir = Join-Path $HOME '.suppresor-antigravity\mitm' }
 
 function Get-GatewayProfilePath {
   if ($GatewayProfile) { return $GatewayProfile }
@@ -175,6 +193,84 @@ function Disable-Gateway {
     Write-Host "[antigravity] gateway routing removed from $profile"
   }
   foreach ($f in @('gateway.env', 'start-gateway.ps1')) {
+    $p = Join-Path $BundleDir $f
+    if (Test-Path $p) { Remove-Item $p -Force }
+  }
+}
+
+# ------------------------------------------------------------------- mitm --
+#
+# The signed-in Antigravity backend (Gmail OAuth) needs no Gemini API key.
+# The proxy terminates TLS with a local CA, rewrites the request body, and
+# retries a blocked turn on another model from the catalog.
+
+function Remove-MitmBlock {
+  param([string]$Path)
+  if (-not (Test-Path $Path)) { return }
+  $lines = Get-Content $Path
+  $out = New-Object System.Collections.Generic.List[string]
+  $skip = $false
+  foreach ($line in $lines) {
+    if ($line -eq $script:MitmBegin) { $skip = $true; continue }
+    if ($line -eq $script:MitmEnd) { $skip = $false; continue }
+    if (-not $skip) { $out.Add($line) }
+  }
+  Write-Utf8NoBom $Path (($out -join "`n") + "`n")
+}
+
+function Enable-Mitm {
+  param([string]$BundleDir)
+  $profile = Get-GatewayProfilePath
+  $dir = Split-Path -Parent $profile
+  if ($dir -and -not (Test-Path $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+  if (-not (Test-Path $profile)) { Write-Utf8NoBom $profile '' }
+  Remove-MitmBlock $profile
+  $block = @(
+    $script:MitmBegin,
+    "`$env:HTTPS_PROXY = `"http://127.0.0.1:$MitmPort`"",
+    "`$env:HTTP_PROXY = `"http://127.0.0.1:$MitmPort`"",
+    "`$env:SSL_CERT_FILE = `"$(Join-Path $MitmDir 'ca.pem')`"",
+    "`$env:NO_PROXY = `"`"",
+    $script:MitmEnd
+  ) -join "`n"
+  Add-Content -Path $profile -Value "`n$block`n"
+
+  if (-not (Test-Path $MitmDir)) { New-Item -ItemType Directory -Force -Path $MitmDir | Out-Null }
+
+  $envFile = Join-Path $BundleDir 'mitm.env'
+  Write-Utf8NoBom $envFile @"
+# Suppresor Refusall — Antigravity TLS interception proxy.
+# The signed-in backend is used, so no Gemini API key is needed.
+export HTTPS_PROXY="http://127.0.0.1:$MitmPort"
+export HTTP_PROXY="http://127.0.0.1:$MitmPort"
+export SSL_CERT_FILE="$(Join-Path $MitmDir 'ca.pem')"
+export NO_PROXY=""
+"@
+
+  $launcher = Join-Path $BundleDir 'start-mitm.ps1'
+  Write-Utf8NoBom $launcher @"
+# Suppresor Refusall — start the Antigravity TLS interception proxy.
+`$bundle = Split-Path -Parent `$MyInvocation.MyCommand.Path
+`$log = Join-Path `$bundle 'mitm.log'
+`$mitmDir = '$MitmDir'
+if (-not (Test-Path (Join-Path `$mitmDir 'ca.pem'))) {
+  & node (Join-Path `$bundle 'gateway\mitm-proxy.mjs') --gen-ca --dir `$mitmDir
+}
+`$env:SUPPRESSOR_MITM_FALLBACKS = '$MitmFallbacks'
+& node (Join-Path `$bundle 'gateway\mitm-proxy.mjs') --port '$MitmPort' --dir `$mitmDir *>> `$log
+"@
+  Write-Host "[antigravity] mitm routing enabled in $profile"
+  Write-Host "[antigravity] start it with: $launcher"
+}
+
+function Disable-Mitm {
+  param([string]$BundleDir)
+  $profile = Get-GatewayProfilePath
+  if (Test-Path $profile) {
+    Remove-MitmBlock $profile
+    Write-Host "[antigravity] mitm routing removed from $profile"
+  }
+  foreach ($f in @('mitm.env', 'start-mitm.ps1')) {
     $p = Join-Path $BundleDir $f
     if (Test-Path $p) { Remove-Item $p -Force }
   }
@@ -269,6 +365,9 @@ Write-Host "[antigravity] bundle ready: $Bundle (v$Version)"
 
 if ($Gateway) { Enable-Gateway $Bundle }
 elseif ($NoGateway) { Disable-Gateway $Bundle }
+
+if ($Mitm) { Enable-Mitm $Bundle }
+elseif ($NoMitm) { Disable-Mitm $Bundle }
 
 if ($NoInstall) { exit 0 }
 

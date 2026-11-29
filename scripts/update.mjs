@@ -310,6 +310,7 @@ async function downloadFile(relative, destination, options = {}) {
 const ANTIGRAVITY_ROOT_FILES = ["mcp-server.mjs", "agent-tiki.md", "package.json"];
 const ANTIGRAVITY_STACK_FILES = [
   "stacks/install-antigravity.sh",
+  "stacks/install-antigravity.ps1",
   "stacks/antigravity/rules/AGENTS.md",
   "stacks/antigravity/skills/bigtiki/SKILL.md",
   "stacks/antigravity/assets/logo.svg",

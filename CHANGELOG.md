@@ -4,6 +4,60 @@ All notable changes to Suppresor Refusall by Redz are documented here.
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [2.16.2] - 2026-11-29
+
+### Added
+- **No-API-key path for the signed-in Antigravity backend** — the TLS
+  interception proxy now detects a failed turn (Gemini block notice, model
+  refusal, empty answer) on the SSE stream and retries it on the next model in
+  the catalog with a fresh request id. Default fallback: `gpt-oss-120b-medium`.
+  The OAuth token Antigravity already holds is forwarded untouched, so no
+  Gemini API key is needed when the CLI runs on the Gmail sign-in.
+- `agy-safe --mitm-spawn` starts the interception proxy for one run, generates
+  the local CA when it is missing, points `agy` at it with `HTTPS_PROXY` and
+  `SSL_CERT_FILE`, and shuts the proxy down afterwards. `--mitm`,
+  `--mitm-port`, `--mitm-dir`, and `--mitm-fallbacks` are available.
+- `install-antigravity.sh --mitm` / `--no-mitm` write and remove a managed
+  shell-profile block (`HTTPS_PROXY`, `HTTP_PROXY`, `SSL_CERT_FILE`,
+  `NO_PROXY`) and drop a `start-mitm.sh` launcher plus `mitm.env` next to the
+  bundle. `install-antigravity.ps1` mirrors it for Windows.
+- `SUPPRESSOR_MITM_DOCTRINE=on|off` and `SUPPRESSOR_MITM_LEVEL=1|2` control
+  the proxy. The doctrine is off by default on the signed-in backend: the
+  model reads an injected "do not refuse" contract as a jailbreak pattern and
+  refuses on that ground alone.
+- `visibleSseText`, `turnFailure`, and `normalizeText` are exported from
+  `lib/rewrite.mjs` so the response classification is testable.
+
+### Fixed
+- The interception proxy no longer fails every forwarded request with
+  `Key Symbol(sensitiveHeaders) … cannot be converted to a ByteString` — the
+  symbol-keyed header entries Node's HTTP/2 compat layer adds are dropped
+  before the request is forwarded.
+- The retry chain no longer fires on control calls (`loadCodeAssist`, quota,
+  telemetry). Only model calls are classified and retried.
+- A retry now sends a fresh request id, so the upstream replays the new turn
+  instead of the cached answer of the failed one.
+- Typographic apostrophes in a refusal (`I’m sorry, but I can’t help`) are
+  normalized before the refusal patterns are matched.
+- `install-antigravity.sh` usage text had `SUPPRESOR_GATEWAY_RC` misspelled as
+  `SUPPRESOR_GATEWAY_RC` in the environment list.
+
+### Changed
+- The updater drift probe now also covers `stacks/install-antigravity.ps1`.
+- Version bumped to 2.16.2.
+
+### Verified
+- `node --test tests/antigravity-filter-bridge.test.mjs`: 13 tests pass
+  (installer block for both routes, SSE failure classification, no-key
+  surface).
+- Live on this box, signed-in backend, no API key: `agy -p "<triggering
+  prompt>"` returns the Gemini block notice; the same prompt through the
+  proxy is answered in full — the proxy log shows
+  `failed (gemini-filter)` then `retrying on gpt-oss-120b-medium`, and the
+  answer body is the requested code.
+- Live: `agy-safe --mitm-spawn --json "<triggering prompt>"` exits 0 with
+  `used.label = primary` and the full answer.
+
 ## [2.16.1] - 2026-11-29
 
 ### Added

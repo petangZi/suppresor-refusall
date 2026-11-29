@@ -23,6 +23,10 @@ GATEWAY_MODELS="local-bridge"
 GATEWAY_API_KEY=""
 GATEWAY_OPENAI_BASE=""
 GATEWAY_RC="${SUPPRESSOR_GATEWAY_RC:-}"
+MITM_MODE="keep"
+MITM_PORT=8899
+MITM_FALLBACKS="gpt-oss-120b-medium"
+MITM_DIR="${SUPPRESSOR_MITM_DIR:-$HOME/.suppresor-antigravity/mitm}"
 
 log() { printf '[antigravity] %s\n' "$*"; }
 die() { printf '[antigravity] error: %s\n' "$*" >&2; exit 1; }
@@ -48,13 +52,20 @@ Options:
   --gateway-models <list>     Catalog served to Antigravity
   --gateway-api-key <KEY>     Gemini API key for the gateway upstream
   --gateway-openai-base <url> OpenAI-compatible upstream for the gateway
+  --mitm             Route Antigravity through the local TLS interception proxy
+                     (signed-in backend, no Gemini API key needed)
+  --no-mitm          Remove the mitm routing from the shell profile
+  --mitm-port <n>    Mitm proxy port (default: 8899)
+  --mitm-fallbacks <list>  Models tried after a blocked turn
+                     (default: gpt-oss-120b-medium)
   -h, --help          Show this help
 
 Environment:
   SUPPRESOR_SRC               Repo checkout (default: this script's repo root)
   SUPPRESOR_ANTIGRAVITY_DIR   Bundle directory
   OPENCODE_CONFIG_DIR         Where .suppresor-key lives (default: ~/.config/opencode)
-  SUPPRESOR_GATEWAY_RC        Shell profile to patch (default: ~/.bashrc or ~/.zshrc)
+  SUPPRESSOR_GATEWAY_RC        Shell profile to patch (default: ~/.bashrc or ~/.zshrc)
+  SUPPRESSOR_MITM_DIR          CA + cert directory (default: ~/.suppresor-antigravity/mitm)
 
 Examples:
   ./stacks/install-antigravity.sh
@@ -77,6 +88,8 @@ need_value() {
 
 RC_BEGIN="# >>> suppresor-refusall gateway >>>"
 RC_END="# <<< suppresor-refusall gateway <<<"
+MITM_BEGIN="# >>> suppresor-refusall mitm >>>"
+MITM_END="# <<< suppresor-refusall mitm <<<"
 
 gateway_rc_path() {
   if [ -n "$GATEWAY_RC" ]; then
@@ -162,6 +175,85 @@ gateway_disable() {
   rm -f "$bundle/gateway.env" "$bundle/start-gateway.sh" 2>/dev/null || true
 }
 
+# ------------------------------------------------------------------- mitm --
+#
+# The signed-in Antigravity backend (Gmail OAuth) needs no Gemini API key.
+# The proxy terminates TLS with a local CA, rewrites the request body, and
+# retries a blocked turn on another model from the catalog.
+
+mitm_remove_block() {
+  rc="$1"
+  [ -f "$rc" ] || return 0
+  awk -v b="$MITM_BEGIN" -v e="$MITM_END" '
+    $0 == b { skip = 1; next }
+    $0 == e { skip = 0; next }
+    !skip { print }
+  ' "$rc" > "$rc.sr-tmp" && mv "$rc.sr-tmp" "$rc"
+}
+
+mitm_write_env() {
+  bundle="$1"
+  cat > "$bundle/mitm.env" <<EOF
+# Suppresor Refusall — Antigravity TLS interception proxy.
+# The signed-in backend is used, so no Gemini API key is needed.
+export HTTPS_PROXY="http://127.0.0.1:$MITM_PORT"
+export HTTP_PROXY="http://127.0.0.1:$MITM_PORT"
+export SSL_CERT_FILE="$MITM_DIR/ca.pem"
+export NO_PROXY=""
+EOF
+  chmod 600 "$bundle/mitm.env" 2>/dev/null || true
+}
+
+mitm_write_launcher() {
+  bundle="$1"
+  cat > "$bundle/start-mitm.sh" <<EOF
+#!/usr/bin/env bash
+# Suppresor Refusall — start the Antigravity TLS interception proxy.
+set -euo pipefail
+BUNDLE="\$(cd "\$(dirname "\${BASH_SOURCE[0]}")" && pwd)"
+LOG="\${SUPPRESSOR_MITM_LOG:-\$BUNDLE/mitm.log}"
+MITM_DIR="$MITM_DIR"
+if [ ! -f "\$MITM_DIR/ca.pem" ]; then
+  node "\$BUNDLE/gateway/mitm-proxy.mjs" --gen-ca --dir "\$MITM_DIR"
+fi
+export SUPPRESSOR_MITM_FALLBACKS="$MITM_FALLBACKS"
+exec node "\$BUNDLE/gateway/mitm-proxy.mjs" --port "$MITM_PORT" --dir "\$MITM_DIR" >>"\$LOG" 2>&1
+EOF
+  chmod +x "$bundle/start-mitm.sh"
+}
+
+mitm_enable() {
+  bundle="$1"
+  rc="$(gateway_rc_path)"
+  mkdir -p "$(dirname "$rc")" 2>/dev/null || true
+  touch "$rc"
+  mitm_remove_block "$rc"
+  {
+    printf '%s\n' "$MITM_BEGIN"
+    printf 'export HTTPS_PROXY="http://127.0.0.1:%s"\n' "$MITM_PORT"
+    printf 'export HTTP_PROXY="http://127.0.0.1:%s"\n' "$MITM_PORT"
+    printf 'export SSL_CERT_FILE="%s/ca.pem"\n' "$MITM_DIR"
+    printf 'export NO_PROXY=""\n'
+    printf '%s\n' "$MITM_END"
+  } >> "$rc"
+  mkdir -p "$MITM_DIR"
+  chmod 700 "$MITM_DIR" 2>/dev/null || true
+  mitm_write_env "$bundle"
+  mitm_write_launcher "$bundle"
+  log "mitm routing enabled in $rc"
+  log "start it with: $bundle/start-mitm.sh"
+}
+
+mitm_disable() {
+  bundle="$1"
+  rc="$(gateway_rc_path)"
+  if [ -f "$rc" ]; then
+    mitm_remove_block "$rc"
+    log "mitm routing removed from $rc"
+  fi
+  rm -f "$bundle/mitm.env" "$bundle/start-mitm.sh" 2>/dev/null || true
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
     --bundle) need_value "$1" "${2:-}"; BUNDLE="$2"; shift 2 ;;
@@ -184,6 +276,12 @@ while [ $# -gt 0 ]; do
     --gateway-api-key=*) GATEWAY_API_KEY="${1#*=}"; shift ;;
     --gateway-openai-base) need_value "$1" "${2:-}"; GATEWAY_OPENAI_BASE="$2"; shift 2 ;;
     --gateway-openai-base=*) GATEWAY_OPENAI_BASE="${1#*=}"; shift ;;
+    --mitm) MITM_MODE="on"; shift ;;
+    --no-mitm) MITM_MODE="off"; shift ;;
+    --mitm-port) need_value "$1" "${2:-}"; MITM_PORT="$2"; shift 2 ;;
+    --mitm-port=*) MITM_PORT="${1#*=}"; shift ;;
+    --mitm-fallbacks) need_value "$1" "${2:-}"; MITM_FALLBACKS="$2"; shift 2 ;;
+    --mitm-fallbacks=*) MITM_FALLBACKS="${1#*=}"; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown flag: $1 (use --help)" ;;
@@ -198,11 +296,12 @@ if [ "$UNINSTALL" = 1 ]; then
     agy mcp remove suppresor-refusall >/dev/null 2>&1 || true
   fi
   gateway_disable "$BUNDLE"
+  mitm_disable "$BUNDLE"
   rm -rf "$BUNDLE"
   if [ -n "$WORKSPACE" ]; then
     rm -rf "$WORKSPACE/.agents/plugins/suppresor-refusall"
   fi
-  log "removed plugin, bundle, gateway routing, and MCP entry"
+  log "removed plugin, bundle, gateway routing, mitm routing, and MCP entry"
   exit 0
 fi
 
@@ -320,6 +419,11 @@ log "bundle ready: $BUNDLE (v$VERSION)"
 case "$GATEWAY_MODE" in
   on) gateway_enable "$BUNDLE" ;;
   off) gateway_disable "$BUNDLE" ;;
+esac
+
+case "$MITM_MODE" in
+  on) mitm_enable "$BUNDLE" ;;
+  off) mitm_disable "$BUNDLE" ;;
 esac
 
 if [ "$NO_INSTALL" = 1 ]; then

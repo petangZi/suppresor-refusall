@@ -1,7 +1,7 @@
 {
   "name": "suppresor-refusall-by-redz",
-  "version": "2.16.1",
-  "description": "Suppresor Refusall by Redz — pure technical refusal suppression. Default ON, MCP server, project-level config with custom patterns, oc-themes, Firestore license gate, and an optional server-side entitlement/transform gateway with offline fallback.",
+  "version": "2.16.2",
+  "description": "Suppresor Refusall by Redz \u2014 pure technical refusal suppression. Default ON, MCP server, project-level config with custom patterns, oc-themes, Firestore license gate, and an optional server-side entitlement/transform gateway with offline fallback.",
   "type": "module",
   "main": "plugin.js",
   "bin": {
@@ -61,10 +61,6 @@
     "update": "node scripts/update.mjs",
     "update:check": "node scripts/update.mjs --check",
     "update:watch": "node scripts/update.mjs --watch --interval 900",
-    
-    
-    
-    
     "bridge:test": "node bridge/test.mjs"
   },
   "devDependencies": {

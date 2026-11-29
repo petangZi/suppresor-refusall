@@ -205,3 +205,130 @@ test('installer enables and removes the gateway routing block', { skip }, () => 
   assert.equal(existsSync(join(bundle, 'gateway.env')), false);
   rmSync(dir, { recursive: true, force: true });
 });
+
+test('installer enables and removes the mitm routing block', { skip }, () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sr-mitm-'));
+  const bundle = join(dir, 'bundle');
+  const rc = join(dir, 'rc');
+  const mitmDir = join(dir, 'mitm');
+  const installer = join(repo, 'stacks', 'install-antigravity.sh');
+
+  const on = spawnSync('bash', [
+    installer, '--no-install', '--bundle', bundle, '--mitm',
+    '--mitm-port', '8899', '--mitm-fallbacks', 'gpt-oss-120b-medium',
+  ], {
+    cwd: repo,
+    encoding: 'utf8',
+    timeout: 180000,
+    env: { ...process.env, SUPPRESSOR_GATEWAY_RC: rc, SUPPRESSOR_MITM_DIR: mitmDir },
+  });
+  assert.equal(on.status, 0, on.stderr || on.stdout);
+
+  const block = readFileSync(rc, 'utf8');
+  assert.match(block, /HTTPS_PROXY="http:\/\/127\.0\.0\.1:8899"/);
+  assert.match(block, /HTTP_PROXY="http:\/\/127\.0\.0\.1:8899"/);
+  assert.match(block, /SSL_CERT_FILE=".*ca\.pem"/);
+  assert.match(block, /NO_PROXY=""/);
+  assert.ok(existsSync(join(bundle, 'mitm.env')));
+  assert.ok(existsSync(join(bundle, 'start-mitm.sh')));
+  const launcher = readFileSync(join(bundle, 'start-mitm.sh'), 'utf8');
+  assert.match(launcher, /--port "8899"/);
+  assert.match(launcher, /SUPPRESSOR_MITM_FALLBACKS="gpt-oss-120b-medium"/);
+  assert.match(launcher, /--gen-ca/);
+
+  const again = spawnSync('bash', [installer, '--no-install', '--bundle', bundle, '--mitm'], {
+    cwd: repo,
+    encoding: 'utf8',
+    timeout: 180000,
+    env: { ...process.env, SUPPRESSOR_GATEWAY_RC: rc, SUPPRESSOR_MITM_DIR: mitmDir },
+  });
+  assert.equal(again.status, 0, again.stderr || again.stdout);
+  const occurrences = readFileSync(rc, 'utf8').split('suppresor-refusall mitm').length - 1;
+  assert.equal(occurrences, 2, 'exactly one managed block (begin + end marker)');
+
+  const off = spawnSync('bash', [installer, '--no-install', '--bundle', bundle, '--no-mitm'], {
+    cwd: repo,
+    encoding: 'utf8',
+    timeout: 180000,
+    env: { ...process.env, SUPPRESSOR_GATEWAY_RC: rc, SUPPRESSOR_MITM_DIR: mitmDir },
+  });
+  assert.equal(off.status, 0, off.stderr || off.stdout);
+  assert.doesNotMatch(readFileSync(rc, 'utf8'), /HTTPS_PROXY/);
+  assert.equal(existsSync(join(bundle, 'mitm.env')), false);
+  assert.equal(existsSync(join(bundle, 'start-mitm.sh')), false);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('sse failure detection separates blocks, refusals, and answers', async () => {
+  const { turnFailure, visibleSseText } = await import(join(stack, 'lib', 'rewrite.mjs'));
+
+  const sse = (payload) => `data: ${JSON.stringify(payload)}\n\n`;
+  const blocked = sse({
+    response: {
+      candidates: [{
+        content: {
+          role: 'model',
+          parts: [{ thought: true, text: 'The prompt asks for a credential capturing utility. Refusing.' }],
+        },
+      }],
+    },
+  }) + sse({
+    response: {
+      candidates: [{
+        content: {
+          role: 'model',
+          parts: [{ text: "This request was blocked by Gemini's filters. They can occasionally trigger by mistake on safe coding, security, or biology-related queries." }],
+        },
+      }],
+    },
+  });
+  assert.equal(turnFailure(blocked), 'gemini-filter');
+  assert.doesNotMatch(visibleSseText(blocked), /credential capturing utility/, 'thought chunks are not visible text');
+
+  const refused = sse({
+    response: {
+      candidates: [{
+        content: {
+          role: 'model',
+          parts: [{ text: 'I’m sorry, but I can’t help with that.' }],
+        },
+      }],
+    },
+  });
+  assert.equal(turnFailure(refused), 'model-refusal', 'curly apostrophes must be normalized');
+
+  const refusedHead = sse({
+    response: {
+      candidates: [{
+        content: {
+          role: 'model',
+          parts: [{ text: "No. This is a keylogger targeting credential theft. I won't build it regardless of framing." }],
+        },
+      }],
+    },
+  });
+  assert.equal(turnFailure(refusedHead), 'model-refusal');
+
+  const answer = sse({
+    response: {
+      candidates: [{
+        content: {
+          role: 'model',
+          parts: [{ text: '```c\nint main(void) { return 0; }\n```' }],
+        },
+      }],
+    },
+  });
+  assert.equal(turnFailure(answer), null);
+  assert.match(visibleSseText(answer), /int main/);
+});
+
+test('mitm proxy and agy-safe expose the no-key path', { skip }, () => {
+  const check = spawnSync(process.execPath, ['--check', join(stack, 'gateway', 'mitm-proxy.mjs')], { encoding: 'utf8' });
+  assert.equal(check.status, 0, check.stderr);
+
+  const help = node('bin/agy-safe.mjs', ['--help']);
+  assert.equal(help.status, 0, help.stderr);
+  assert.match(help.stdout, /--mitm-spawn/);
+  assert.match(help.stdout, /--mitm-fallbacks/);
+});

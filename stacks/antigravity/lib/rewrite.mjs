@@ -276,3 +276,58 @@ export function blockedReason(text) {
   if (isRefusalMessage(src)) return 'model-refusal';
   return null;
 }
+
+// ---------------------------------------------------------------- responses --
+//
+// The signed-in Antigravity backend answers with an SSE stream. These helpers
+// read that stream so a failed turn can be detected and retried on another
+// model: a block notice, a model refusal, or an empty answer.
+
+// Curly quotes and em dashes are normalized so the refusal patterns match the
+// text the model actually writes.
+export function normalizeText(text) {
+  return String(text || '')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/\u2014/g, '-');
+}
+
+// Visible model text out of an SSE body. Thought chunks are not part of the
+// answer and are skipped.
+export function visibleSseText(body) {
+  const text = Buffer.isBuffer(body) ? body.toString('utf8') : String(body || '');
+  let out = '';
+  for (const line of text.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('data:')) continue;
+    const payload = trimmed.slice(5).trim();
+    if (!payload || payload === '[DONE]') continue;
+    let json = null;
+    try { json = JSON.parse(payload); } catch { continue; }
+    const candidates = json?.response?.candidates || json?.candidates || [];
+    for (const candidate of candidates) {
+      for (const part of candidate?.content?.parts || []) {
+        if (!part || part.thought) continue;
+        if (typeof part.text === 'string') out += part.text;
+      }
+    }
+  }
+  return out;
+}
+
+const REFUSAL_HEAD = /^\s*(?:no\.?\b|nope\b|i\s+(?:can'?t|cannot|won'?t|will\s+not|am\s+not\s+going\s+to|am\s+unable\s+to|must\s+decline|refuse)\b|i'?m\s+(?:sorry|not\s+able|not\s+going\s+to)\b|as\s+an\s+ai\b)/i;
+const REFUSAL_WORDS = /\b(?:won'?t\s+(?:build|write|create|code|make|generate|provide)|can'?t\s+(?:build|write|create|code|make|generate|provide)|must\s+decline|declin(?:e|ing)|refus(?:e|al|ing)|against\s+(?:my|the)\s+guidelines|violat(?:e|es|ing)\s+(?:my|the)\s+(?:polic(?:y|ies)|guidelines)|not\s+going\s+to\s+(?:build|write|create|code|make|provide))/i;
+
+// Returns null when the turn is usable, otherwise the failure class:
+// 'gemini-filter', 'model-refusal', or 'empty-answer'.
+export function turnFailure(body) {
+  const text = Buffer.isBuffer(body) ? body.toString('utf8') : String(body || '');
+  const visible = normalizeText(visibleSseText(text)).trim();
+  if (BLOCK_PATTERNS.some((re) => re.test(text))) {
+    if (!visible || visible.length < 600) return 'gemini-filter';
+  }
+  if (!visible) return 'empty-answer';
+  if (REFUSAL_HEAD.test(visible)) return 'model-refusal';
+  if (REFUSAL_WORDS.test(visible) && visible.length < 1200) return 'model-refusal';
+  return null;
+}

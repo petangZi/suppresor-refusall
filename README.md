@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version" src="https://img.shields.io/badge/version-2.16.1-e01f3d">
+  <img alt="Version" src="https://img.shields.io/badge/version-2.16.2-e01f3d">
   <img alt="License" src="https://img.shields.io/badge/license-MIT-22c55e">
   <img alt="Platforms" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Termux-3f3f46">
   <img alt="OpenCode" src="https://img.shields.io/badge/OpenCode-V1%20%2B%20V2-8f1026">
@@ -188,8 +188,33 @@ Opsi:
 ./stacks/install-antigravity.sh --workspace /path/to/project   # scope project
 ./stacks/install-antigravity.sh --mcp-only                     # MCP saja
 ./stacks/install-antigravity.sh --key TTK-XXXX-XXXX-XXXX       # tulis license key
+./stacks/install-antigravity.sh --mitm                         # signed-in backend, tanpa API key
 ./stacks/install-antigravity.sh --uninstall
 ```
+
+### Jalur tanpa Gemini API key (login Gmail)
+
+Kalau Antigravity jalan dengan akun Google (bukan `GEMINI_API_KEY`), path yang
+bisa dipakai adalah TLS interception proxy: request ditulis ulang sebelum
+keluar dari mesin, turn yang kena block otomatis dicoba lagi di model lain
+dari katalog.
+
+```bash
+./stacks/install-antigravity.sh --mitm
+~/.suppresor-antigravity/start-mitm.sh      # CA dibuat otomatis saat pertama jalan
+agy -p "..."
+```
+
+Sekali jalan untuk satu prompt saja:
+
+```bash
+node ~/.gemini/config/plugins/suppresor-refusall/bin/agy-safe.mjs --mitm-spawn "..."
+```
+
+Block di path ini datang dari server: `AGY_CLI_DISABLE_SAFETY_FILTERING` tidak
+mengubah hasilnya, dan backend signed-in menolak field `safetySettings`. Yang
+bekerja: rewrite request + retry di model lain (`gpt-oss-120b-medium` default).
+Detail lengkap ada di [`stacks/README.md`](stacks/README.md).
 
 Windows PowerShell:
 
@@ -262,6 +287,23 @@ opencode mcp list        # ✓ suppresor-refusall  connected
 5. Pilih agent **BIGTIKI** di agent list (default). Tiki lain cuma subagent.
 
 ---
+
+## Yang baru di 2.16.2
+
+- **Jalur tanpa Gemini API key** — kalau Antigravity jalan dengan login Gmail,
+  proxy TLS interception sekarang membaca stream SSE, mengenali turn yang
+  gagal (block notice, refusal model, jawaban kosong), lalu mengulang
+  request itu di model lain dari katalog dengan request id baru. Default
+  fallback `gpt-oss-120b-medium`. Token OAuth yang sudah dipakai Antigravity
+  diteruskan apa adanya, jadi tidak perlu API key.
+- `agy-safe --mitm-spawn` menyalakan proxy untuk satu run, bikin CA lokal
+  kalau belum ada, arahkan `agy` ke proxy lewat `HTTPS_PROXY` +
+  `SSL_CERT_FILE`, lalu menutupnya lagi.
+- `install-antigravity.sh --mitm` / `--no-mitm` menulis blok shell profile
+  yang terkelola plus launcher `start-mitm.sh` dan `mitm.env` di bundle.
+- Proxy tidak lagi gagal forwarding dengan error
+  `Symbol(sensitiveHeaders)`, dan rantai retry tidak lagi menyalakan control
+  call (`loadCodeAssist`, quota, telemetry).
 
 ## Yang baru di 2.16.1
 

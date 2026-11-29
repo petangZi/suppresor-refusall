@@ -7,6 +7,7 @@
 //   node agy-safe.mjs --dry-run "prompt"          # show the rewrite only
 //   node agy-safe.mjs --json "prompt"             # machine-readable result
 //   node agy-safe.mjs --gateway-spawn "prompt"    # run through the local gateway
+//   node agy-safe.mjs --mitm-spawn "prompt"        # signed-in backend, no API key
 //   node agy-safe.mjs -- "prompt" --extra-agy-flag
 //
 // Flow:
@@ -24,16 +25,26 @@
 // forwards to the configured upstream. In that mode the fallback chain lives
 // inside the gateway.
 //
+// With --mitm-spawn the TLS interception proxy (gateway/mitm-proxy.mjs) is
+// started for the run and Antigravity is pointed at it with HTTPS_PROXY and
+// SSL_CERT_FILE. That path uses the signed-in backend, so no Gemini API key is
+// needed: the OAuth token Antigravity already holds is forwarded untouched.
+// The signed-in backend rejects safetySettings, so the proxy rewrites the
+// request body and retries a blocked turn on another model from the catalog.
+//
 // Exit codes: 0 answer produced, 2 every path failed, 3 bad usage.
 
 import { spawn } from 'node:child_process';
 import { connect } from 'node:net';
+import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { analyzePrompt, rewritePrompt, blockedReason } from '../lib/rewrite.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const gatewayScript = join(here, '..', 'gateway', 'agy-gateway.mjs');
+const mitmScript = join(here, '..', 'gateway', 'mitm-proxy.mjs');
 
 const argv = process.argv.slice(2);
 const opts = {
@@ -54,6 +65,11 @@ const opts = {
   gatewayApiKey: process.env.SUPPRESSOR_GATEWAY_API_KEY || process.env.GEMINI_API_KEY || '',
   openaiBase: process.env.SUPPRESSOR_GATEWAY_OPENAI_BASE || '',
   openaiKey: process.env.SUPPRESSOR_GATEWAY_OPENAI_KEY || process.env.OPENAI_API_KEY || '',
+  mitm: '',
+  mitmSpawn: false,
+  mitmPort: Number(process.env.SUPPRESSOR_MITM_PORT || 8899),
+  mitmDir: process.env.SUPPRESSOR_MITM_DIR || join(homedir(), '.suppresor-antigravity', 'mitm'),
+  mitmFallbacks: (process.env.SUPPRESSOR_MITM_FALLBACKS || 'gpt-oss-120b-medium').split(',').map((s) => s.trim()).filter(Boolean),
 };
 
 const rest = [];
@@ -78,6 +94,11 @@ for (let i = 0; i < argv.length; i += 1) {
   else if (a === '--gateway-api-key') opts.gatewayApiKey = argv[++i] || '';
   else if (a === '--openai-base') opts.openaiBase = argv[++i] || '';
   else if (a === '--openai-key') opts.openaiKey = argv[++i] || '';
+  else if (a === '--mitm') opts.mitm = argv[++i] || '';
+  else if (a === '--mitm-spawn') opts.mitmSpawn = true;
+  else if (a === '--mitm-port') opts.mitmPort = Number(argv[++i] || 8899);
+  else if (a === '--mitm-dir') opts.mitmDir = argv[++i] || opts.mitmDir;
+  else if (a === '--mitm-fallbacks') opts.mitmFallbacks = (argv[++i] || '').split(',').map((s) => s.trim()).filter(Boolean);
   else if (a === '-h' || a === '--help') {
     process.stdout.write(`usage: agy-safe [options] "prompt" [-- extra agy flags]
 
@@ -97,6 +118,11 @@ options:
   --gateway-api-key <key>    gemini api key for the spawned gateway
   --openai-base <url> openai-compatible upstream for the spawned gateway
   --openai-key <key>  api key for the openai-compatible upstream
+  --mitm <url>        route agy through a running local TLS interception proxy
+  --mitm-spawn        start the bundled mitm-proxy for this run
+  --mitm-port <n>     port for the spawned mitm proxy (default 8899)
+  --mitm-dir <path>   CA + cert directory (default ~/.suppresor-antigravity/mitm)
+  --mitm-fallbacks <list>  models tried after a blocked turn (default gpt-oss-120b-medium)
 `);
     process.exit(0);
   } else rest.push(a);
@@ -223,6 +249,58 @@ function stopGateway() {
   }
 }
 
+// -------------------------------------------------------------- mitm --
+//
+// The signed-in Antigravity backend (Gmail OAuth, no API key) cannot take
+// safetySettings, so the request is rewritten at the TLS layer instead. The
+// proxy terminates TLS with a local CA, rewrites the body, and retries a
+// blocked turn on another model from the catalog.
+
+let mitmChild = null;
+
+function runMitm(args, env = {}) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [mitmScript, ...args], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...env } });
+    let out = '';
+    child.stdout.on('data', (c) => { out += c.toString(); });
+    child.stderr.on('data', (c) => { out += c.toString(); });
+    child.on('close', (code) => resolve({ code, out }));
+  });
+}
+
+async function startMitm() {
+  // One-time CA + leaf certificate generation.
+  if (!existsSync(join(opts.mitmDir, 'ca.pem'))) {
+    const gen = await runMitm(['--gen-ca', '--dir', opts.mitmDir]);
+    if (gen.code !== 0) {
+      process.stderr.write(`agy-safe: mitm CA generation failed\n${gen.out}\n`);
+      return null;
+    }
+  }
+  const args = ['--port', String(opts.mitmPort), '--dir', opts.mitmDir];
+  mitmChild = spawn(process.execPath, [mitmScript, ...args], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, SUPPRESSOR_MITM_FALLBACKS: opts.mitmFallbacks.join(',') },
+  });
+  mitmChild.stdout.on('data', () => {});
+  mitmChild.stderr.on('data', () => {});
+  const up = await waitForPort(opts.mitmPort);
+  if (!up) {
+    process.stderr.write(`agy-safe: mitm proxy did not start on 127.0.0.1:${opts.mitmPort}\n`);
+    mitmChild.kill('SIGKILL');
+    mitmChild = null;
+    return null;
+  }
+  return `http://127.0.0.1:${opts.mitmPort}`;
+}
+
+function stopMitm() {
+  if (mitmChild) {
+    mitmChild.kill('SIGTERM');
+    mitmChild = null;
+  }
+}
+
 if (opts.gatewaySpawn) {
   const url = await startGateway();
   if (url) {
@@ -230,9 +308,31 @@ if (opts.gatewaySpawn) {
   }
 }
 
+if (opts.mitmSpawn) {
+  const url = await startMitm();
+  if (url) opts.mitm = url;
+}
+
+if (opts.mitm) {
+  const base = opts.mitm.replace(/\/$/, '');
+  const ca = join(opts.mitmDir, 'ca.pem');
+  agyEnv = {
+    ...agyEnv,
+    HTTPS_PROXY: base,
+    HTTP_PROXY: base,
+    https_proxy: base,
+    http_proxy: base,
+    SSL_CERT_FILE: ca,
+    // A host in no_proxy would skip the interception.
+    NO_PROXY: '',
+    no_proxy: '',
+  };
+}
+
 if (opts.gateway) {
   const base = opts.gateway.replace(/\/$/, '');
   agyEnv = {
+    ...agyEnv,
     AGY_LLM_GATEWAY_URL: base,
     AGY_LLM_GATEWAY_API_KEY: process.env.AGY_LLM_GATEWAY_API_KEY || 'local',
     AGY_LLM_GATEWAY_MODELS: opts.gatewayModels.join(','),
@@ -303,4 +403,5 @@ if (opts.json) {
 }
 
 stopGateway();
+stopMitm();
 process.exit(used ? 0 : 2);

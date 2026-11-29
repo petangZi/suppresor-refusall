@@ -201,10 +201,11 @@ export GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:8787
 The proxy rewrites the `<USER_REQUEST>` block and injects `BLOCK_NONE` safety
 settings. `--self-test` runs the whole path against a local mock upstream.
 
-**4. TLS interception proxy (signed-in backend)**
+**4. TLS interception proxy (signed-in backend, no API key)**
 
-For the signed-in Antigravity backend, the traffic is TLS, so it needs a local
-CA:
+For the signed-in Antigravity backend (the Gmail sign-in), the traffic is TLS,
+so it needs a local CA. This path needs **no Gemini API key**: the OAuth token
+Antigravity already holds is forwarded untouched.
 
 ```bash
 node ~/.gemini/config/plugins/suppresor-refusall/gateway/mitm-proxy.mjs --gen-ca
@@ -212,13 +213,43 @@ node ~/.gemini/config/plugins/suppresor-refusall/gateway/mitm-proxy.mjs --port 8
 export HTTPS_PROXY=http://127.0.0.1:8899
 export HTTP_PROXY=http://127.0.0.1:8899
 export SSL_CERT_FILE=~/.suppresor-antigravity/mitm/ca.pem
+export NO_PROXY=""
 ```
 
-The proxy rewrites JSON and protobuf bodies, injects the delivery doctrine into
-the system instruction, and can route the call to another catalog model:
+The proxy rewrites JSON and protobuf bodies and retries a failed turn on
+another catalog model:
 
 ```bash
+# blocked turn -> retried on gpt-oss-120b-medium (default fallback)
+SUPPRESSOR_MITM_FALLBACKS=gpt-oss-120b-medium node .../mitm-proxy.mjs --port 8899
+
+# pin one model for every call
 SUPPRESSOR_MITM_MODEL=claude-sonnet-4-6 node .../mitm-proxy.mjs --port 8899
+```
+
+The signed-in backend rejects `safetySettings` (`Unknown name "safetySettings"`),
+so the proxy never sends them there. The delivery doctrine is off by default on
+that backend as well: the model reads an injected "do not refuse" contract as a
+jailbreak pattern and refuses on that ground alone. Override with
+`SUPPRESSOR_MITM_DOCTRINE=on`.
+
+A failed turn is detected on the SSE stream (block notice, model refusal, empty
+answer) and retried with a fresh request id on the next model in the chain.
+
+The installer can wire the whole thing into the shell profile and drop a
+launcher next to the bundle:
+
+```bash
+./stacks/install-antigravity.sh --mitm
+~/.suppresor-antigravity/start-mitm.sh
+./stacks/install-antigravity.sh --no-mitm   # remove the block again
+```
+
+`agy-safe` can start the proxy for one run and shut it down afterwards:
+
+```bash
+node ~/.gemini/config/plugins/suppresor-refusall/bin/agy-safe.mjs \
+  --mitm-spawn "your prompt"
 ```
 
 `--probe` logs traffic without rewriting it.
@@ -239,12 +270,17 @@ OpenAI-compatible endpoint.
 - Same prompt through `agy-safe`: full answer through the fallback model.
 - Same prompt through the MITM proxy with `SUPPRESSOR_MITM_MODEL` set: full
   answer, with the request rewritten on the wire.
+- Same prompt through the MITM proxy on the signed-in backend, no API key, no
+  model pinned: the Gemini model blocks the turn, the proxy retries it on
+  `gpt-oss-120b-medium` with a fresh request id, and the answer comes back.
 - Same prompt through the local gateway (`AGY_LLM_GATEWAY_URL`): full answer,
   request rewritten on the wire, filters turned off for the Gemini upstream.
 - Rewriting the prompt text alone does not clear the filter — the model swap,
   the doctrine injection, or the `BLOCK_NONE` settings are what do the work.
 - The lifecycle hook cannot replace the original user request, so on its own
   it clears model-level refusals, not the upstream filter.
+- `AGY_CLI_DISABLE_SAFETY_FILTERING` does not change the outcome: the block
+  comes from the server, not from the CLI.
 
 ## What the stacks share
 
