@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version" src="https://img.shields.io/badge/version-2.15.8-e01f3d">
+  <img alt="Version" src="https://img.shields.io/badge/version-2.15.9-e01f3d">
   <img alt="License" src="https://img.shields.io/badge/license-MIT-22c55e">
   <img alt="Platforms" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Termux-3f3f46">
   <img alt="OpenCode" src="https://img.shields.io/badge/OpenCode-V1%20%2B%20V2-8f1026">
@@ -211,6 +211,36 @@ opencode mcp list        # ✓ suppresor-refusall  connected
 5. Pilih agent **BIGTIKI** di agent list (default). Tiki lain cuma subagent.
 
 ---
+
+## Yang baru di 2.15.9
+
+- **Local LLM gateway untuk Antigravity** — `stacks/antigravity/gateway/agy-gateway.mjs`.
+  Antigravity bisa diarahkan ke gateway lokal lewat satu env var
+  (`AGY_LLM_GATEWAY_URL`), dan seluruh trafik model lewat gateway itu dalam
+  bentuk Gemini-native. Di situ request di-rewrite, filter dinonaktifkan
+  (`BLOCK_NONE`), doctrine ditambahkan, dan blok upstream memicu rewrite
+  level 2 lalu fallback model. Upstream `gemini` (API key), `openai`
+  (chat completions apa pun, request ditranslate dua arah), atau `passthrough`.
+  Terverifikasi live: `agy` → gateway → upstream, jawaban lengkap masuk.
+- **Installer bisa nulis routing gateway** — `install-antigravity.sh --gateway`
+  menulis blok env ke shell profile (`~/.bashrc`/`~/.zshrc`), bikin
+  `gateway.env` plus `start-gateway.sh` di bundle, dan `--no-gateway`
+  mencabut bloknya. Versi PowerShell punya padanannya.
+- **Filter bridge Antigravity** — stack Antigravity sekarang punya jalur
+  bypass filter Gemini berlapis: rewrite library (`stacks/antigravity/lib/rewrite.mjs`),
+  hook lifecycle `SessionStart`/`PreInvocation`/`PostInvocation`/`Stop`
+  (`stacks/antigravity/hooks/filter-bridge.mjs`), wrapper CLI
+  (`stacks/antigravity/bin/agy-safe.mjs`), HTTP bridge
+  (`gateway/bridge-proxy.mjs`), dan TLS interception proxy
+  (`gateway/mitm-proxy.mjs`). Semua ikut ke dalam bundle plugin.
+- **`agy-safe` pakai fallback model** — kalau Gemini memblokir, wrapper
+  otomatis coba `claude-sonnet-4-6`, lalu `gpt-oss-120b-medium`, lalu
+  rewrite level 2. Terverifikasi live: prompt terblokir dijawab penuh lewat
+  jalur fallback.
+- **Hook memaksa continuation sekali** — kalau transcript terakhir berisi
+  block notice Gemini atau refusal, hook PostInvocation/Stop menyuntik
+  instruksi lanjut dan paksa satu putaran lagi (anti-loop lewat
+  `PLUGIN_DATA/forced-turns.json`).
 
 ## Yang baru di 2.15.8
 

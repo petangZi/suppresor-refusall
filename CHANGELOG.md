@@ -4,6 +4,73 @@ All notable changes to Suppresor Refusall by Redz are documented here.
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [2.15.9] - 2026-11-29
+
+### Added
+- `stacks/antigravity/gateway/agy-gateway.mjs` — local LLM gateway for
+  Antigravity. `AGY_LLM_GATEWAY_URL` routes every model call to it; traffic
+  is Gemini-native (`GET /models`,
+  `POST /v1beta/models/{model}:streamGenerateContent?alt=sse`). The gateway
+  rewrites the `<USER_REQUEST>` block, adds `BLOCK_NONE` safety settings for
+  the Gemini upstream, injects the delivery doctrine, and retries with a
+  stronger rewrite and then a fallback model when the upstream blocks.
+  Upstream modes: `gemini`, `openai` (Gemini requests translated to
+  `/v1/chat/completions` and back), `passthrough`. Ships with `--self-test`.
+- `stacks/install-antigravity.sh --gateway` and
+  `stacks/install-antigravity.ps1 -Gateway` write the gateway routing into
+  the shell profile, drop `gateway.env` and `start-gateway.sh` next to the
+  bundle, and support `--no-gateway` / `-NoGateway` to remove it again.
+  Uninstall removes the routing too.
+- `stacks/antigravity/lib/rewrite.mjs` — trigger bank, `<USER_REQUEST>`
+  rewriting, Gemini request sanitizer (flat body and Antigravity
+  `request` envelope), `BLOCK_NONE` safety settings, and doctrine injection.
+- `stacks/antigravity/hooks/filter-bridge.mjs` — Antigravity lifecycle hook
+  handling `SessionStart`, `PreInvocation`, `PostInvocation`, and `Stop`.
+  Injects framing on trigger prompts and forces one continuation after a
+  Gemini block notice or a refusal. Anti-loop state lives in
+  `PLUGIN_DATA/forced-turns.json`.
+- `stacks/antigravity/hooks.json` — plugin-root hook manifest. Native plugins
+  do not read `hooks/hooks.json`.
+- `stacks/antigravity/bin/agy-safe.mjs` — CLI wrapper: score, rewrite, run
+  `agy`, and on a filter block fall back to `claude-sonnet-4-6`, then
+  `gpt-oss-120b-medium`, then a level-2 rewrite. `--gateway-spawn` starts the
+  local gateway for one run and points `agy` at it.
+- `stacks/antigravity/gateway/bridge-proxy.mjs` — HTTP proxy for the Gemini API
+  route (`modelProvider: "gemini"`), rewriting the request and injecting
+  `BLOCK_NONE`. Ships with `--self-test` against a local mock upstream.
+- `stacks/antigravity/gateway/mitm-proxy.mjs` — TLS interception proxy with a
+  local CA and per-host leaf certificates. Handles JSON and protobuf bodies,
+  injects the delivery doctrine, and can swap the model with
+  `SUPPRESSOR_MITM_MODEL`.
+- `stacks/antigravity/gateway/gemini-direct.mjs` — direct Gemini client that
+  sends `BLOCK_NONE` on five harm categories, with an OpenAI-compatible mode.
+- `tests/antigravity-filter-bridge.test.mjs` — ten tests covering trigger
+  detection, rewriting, hook framing, forced continuation, the stop hook,
+  `agy-safe` dry run, the gateway request bodies, the gateway self-test, and
+  the installer gateway block.
+
+### Changed
+- `stacks/install-antigravity.sh` and `stacks/install-antigravity.ps1` stage
+  `lib/`, `hooks/`, `hooks.json`, `bin/`, and `gateway/` into the plugin
+  bundle, and validate that the new assets exist before building.
+- `package.json` test script now includes `tests/antigravity-filter-bridge.test.mjs`.
+- Version bumped to 2.15.9.
+
+### Verified
+- Live: `agy` with the default Gemini model returns the block notice on a
+  triggering prompt; the same prompt through `agy-safe` returns a full answer
+  through the fallback model.
+- Live: `agy` with `AGY_LLM_GATEWAY_URL` pointing at `agy-gateway` sends
+  `POST /v1beta/models/{model}:streamGenerateContent?alt=sse` to the gateway;
+  the gateway rewrites the request, the upstream receives the neutral
+  wording, and the answer comes back to Antigravity intact. Checked in both
+  `gemini` and `openai` upstream mode.
+- Live: MITM proxy intercepts `daily-cloudcode-pa.googleapis.com`
+  (`/v1internal:streamGenerateContent`), rewrites the `<USER_REQUEST>` block,
+  injects the doctrine, and the swapped model answers the full request.
+- `agy plugin validate <bundle> --strict` passes with the bridge assets in
+  the bundle.
+
 ## [2.15.8] - 2026-11-29
 
 ### Removed

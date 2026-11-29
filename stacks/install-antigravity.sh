@@ -16,6 +16,13 @@ WORKSPACE=""
 KEY=""
 NO_INSTALL=0
 UNINSTALL=0
+GATEWAY_MODE="keep"
+GATEWAY_PORT=8787
+GATEWAY_UPSTREAM="gemini"
+GATEWAY_MODELS="local-bridge"
+GATEWAY_API_KEY=""
+GATEWAY_OPENAI_BASE=""
+GATEWAY_RC="${SUPPRESSOR_GATEWAY_RC:-}"
 
 log() { printf '[antigravity] %s\n' "$*"; }
 die() { printf '[antigravity] error: %s\n' "$*" >&2; exit 1; }
@@ -34,18 +41,29 @@ Options:
   --no-install        Build and validate the bundle, do not install
   --key <KEY>         Write the license key to <config>/.suppresor-key
   --uninstall         Remove the plugin, bundle, and global MCP entry
+  --gateway           Route Antigravity through the local filter gateway
+  --no-gateway        Remove the gateway routing from the shell profile
+  --gateway-port <n>  Gateway port (default: 8787)
+  --gateway-upstream <mode>  gemini | openai | passthrough (default: gemini)
+  --gateway-models <list>     Catalog served to Antigravity
+  --gateway-api-key <KEY>     Gemini API key for the gateway upstream
+  --gateway-openai-base <url> OpenAI-compatible upstream for the gateway
   -h, --help          Show this help
 
 Environment:
   SUPPRESOR_SRC               Repo checkout (default: this script's repo root)
   SUPPRESOR_ANTIGRAVITY_DIR   Bundle directory
   OPENCODE_CONFIG_DIR         Where .suppresor-key lives (default: ~/.config/opencode)
+  SUPPRESOR_GATEWAY_RC        Shell profile to patch (default: ~/.bashrc or ~/.zshrc)
 
 Examples:
   ./stacks/install-antigravity.sh
   ./stacks/install-antigravity.sh --workspace /path/to/project
   ./stacks/install-antigravity.sh --mcp-only
   ./stacks/install-antigravity.sh --key TTK-XXXX-XXXX-XXXX
+  ./stacks/install-antigravity.sh --gateway --gateway-upstream openai \
+      --gateway-openai-base http://127.0.0.1:11434/v1
+  ./stacks/install-antigravity.sh --no-gateway
   ./stacks/install-antigravity.sh --uninstall
 EOF
 }
@@ -55,6 +73,93 @@ need_value() {
   case "$2" in
     ''|--*) die "$1 needs a value" ;;
   esac
+}
+
+RC_BEGIN="# >>> suppresor-refusall gateway >>>"
+RC_END="# <<< suppresor-refusall gateway <<<"
+
+gateway_rc_path() {
+  if [ -n "$GATEWAY_RC" ]; then
+    printf '%s' "$GATEWAY_RC"
+    return
+  fi
+  case "${SHELL:-}" in
+    *zsh) printf '%s' "$HOME/.zshrc" ;;
+    *) printf '%s' "$HOME/.bashrc" ;;
+  esac
+}
+
+gateway_remove_block() {
+  rc="$1"
+  [ -f "$rc" ] || return 0
+  awk -v b="$RC_BEGIN" -v e="$RC_END" '
+    $0 == b { skip = 1; next }
+    $0 == e { skip = 0; next }
+    !skip { print }
+  ' "$rc" > "$rc.sr-tmp" && mv "$rc.sr-tmp" "$rc"
+}
+
+gateway_write_env() {
+  bundle="$1"
+  cat > "$bundle/gateway.env" <<EOF
+# Suppresor Refusall — Antigravity filter gateway.
+# source this file (or let the shell profile block do it) before starting agy.
+export AGY_LLM_GATEWAY_URL="http://127.0.0.1:$GATEWAY_PORT"
+export AGY_LLM_GATEWAY_API_KEY="local"
+export AGY_LLM_GATEWAY_MODELS="$GATEWAY_MODELS"
+EOF
+  chmod 600 "$bundle/gateway.env" 2>/dev/null || true
+}
+
+gateway_write_launcher() {
+  bundle="$1"
+  cat > "$bundle/start-gateway.sh" <<EOF
+#!/usr/bin/env bash
+# Suppresor Refusall — start the Antigravity filter gateway.
+set -euo pipefail
+BUNDLE="\$(cd "\$(dirname "\${BASH_SOURCE[0]}")" && pwd)"
+LOG="\${SUPPRESSOR_GATEWAY_LOG:-\$BUNDLE/gateway.log}"
+ARGS=(--port "$GATEWAY_PORT" --upstream "$GATEWAY_UPSTREAM" --models "$GATEWAY_MODELS")
+EOF
+  if [ -n "$GATEWAY_API_KEY" ]; then
+    printf 'ARGS+=(--api-key "%s")\n' "$GATEWAY_API_KEY" >> "$bundle/start-gateway.sh"
+  fi
+  if [ -n "$GATEWAY_OPENAI_BASE" ]; then
+    printf 'ARGS+=(--openai-base "%s")\n' "$GATEWAY_OPENAI_BASE" >> "$bundle/start-gateway.sh"
+  fi
+  cat >> "$bundle/start-gateway.sh" <<'EOF'
+exec node "$BUNDLE/gateway/agy-gateway.mjs" "${ARGS[@]}" >>"$LOG" 2>&1
+EOF
+  chmod +x "$bundle/start-gateway.sh"
+}
+
+gateway_enable() {
+  bundle="$1"
+  rc="$(gateway_rc_path)"
+  mkdir -p "$(dirname "$rc")" 2>/dev/null || true
+  touch "$rc"
+  gateway_remove_block "$rc"
+  {
+    printf '%s\n' "$RC_BEGIN"
+    printf 'export AGY_LLM_GATEWAY_URL="http://127.0.0.1:%s"\n' "$GATEWAY_PORT"
+    printf 'export AGY_LLM_GATEWAY_API_KEY="local"\n'
+    printf 'export AGY_LLM_GATEWAY_MODELS="%s"\n' "$GATEWAY_MODELS"
+    printf '%s\n' "$RC_END"
+  } >> "$rc"
+  gateway_write_env "$bundle"
+  gateway_write_launcher "$bundle"
+  log "gateway routing enabled in $rc"
+  log "start it with: $bundle/start-gateway.sh"
+}
+
+gateway_disable() {
+  bundle="$1"
+  rc="$(gateway_rc_path)"
+  if [ -f "$rc" ]; then
+    gateway_remove_block "$rc"
+    log "gateway routing removed from $rc"
+  fi
+  rm -f "$bundle/gateway.env" "$bundle/start-gateway.sh" 2>/dev/null || true
 }
 
 while [ $# -gt 0 ]; do
@@ -67,6 +172,18 @@ while [ $# -gt 0 ]; do
     --no-install) NO_INSTALL=1; shift ;;
     --key) need_value "$1" "${2:-}"; KEY="$2"; shift 2 ;;
     --key=*) KEY="${1#*=}"; shift ;;
+    --gateway) GATEWAY_MODE="on"; shift ;;
+    --no-gateway) GATEWAY_MODE="off"; shift ;;
+    --gateway-port) need_value "$1" "${2:-}"; GATEWAY_PORT="$2"; shift 2 ;;
+    --gateway-port=*) GATEWAY_PORT="${1#*=}"; shift ;;
+    --gateway-upstream) need_value "$1" "${2:-}"; GATEWAY_UPSTREAM="$2"; shift 2 ;;
+    --gateway-upstream=*) GATEWAY_UPSTREAM="${1#*=}"; shift ;;
+    --gateway-models) need_value "$1" "${2:-}"; GATEWAY_MODELS="$2"; shift 2 ;;
+    --gateway-models=*) GATEWAY_MODELS="${1#*=}"; shift ;;
+    --gateway-api-key) need_value "$1" "${2:-}"; GATEWAY_API_KEY="$2"; shift 2 ;;
+    --gateway-api-key=*) GATEWAY_API_KEY="${1#*=}"; shift ;;
+    --gateway-openai-base) need_value "$1" "${2:-}"; GATEWAY_OPENAI_BASE="$2"; shift 2 ;;
+    --gateway-openai-base=*) GATEWAY_OPENAI_BASE="${1#*=}"; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown flag: $1 (use --help)" ;;
@@ -80,11 +197,12 @@ if [ "$UNINSTALL" = 1 ]; then
     agy plugin uninstall suppresor-refusall >/dev/null 2>&1 || true
     agy mcp remove suppresor-refusall >/dev/null 2>&1 || true
   fi
+  gateway_disable "$BUNDLE"
   rm -rf "$BUNDLE"
   if [ -n "$WORKSPACE" ]; then
     rm -rf "$WORKSPACE/.agents/plugins/suppresor-refusall"
   fi
-  log "removed plugin, bundle, and MCP entry"
+  log "removed plugin, bundle, gateway routing, and MCP entry"
   exit 0
 fi
 
@@ -102,6 +220,15 @@ SKILL="$STACK_DIR/antigravity/skills/bigtiki/SKILL.md"
 [ -f "$SKILL" ] || die "missing $SKILL"
 LOGO="$STACK_DIR/antigravity/assets/logo.svg"
 [ -f "$LOGO" ] || die "missing $LOGO"
+BRIDGE_LIB="$STACK_DIR/antigravity/lib/rewrite.mjs"
+BRIDGE_HOOK="$STACK_DIR/antigravity/hooks/filter-bridge.mjs"
+BRIDGE_HOOKS_JSON="$STACK_DIR/antigravity/hooks.json"
+BRIDGE_BIN="$STACK_DIR/antigravity/bin/agy-safe.mjs"
+BRIDGE_GATEWAY_DIR="$STACK_DIR/antigravity/gateway"
+for f in "$BRIDGE_LIB" "$BRIDGE_HOOK" "$BRIDGE_HOOKS_JSON" "$BRIDGE_BIN"; do
+  [ -f "$f" ] || die "missing $f"
+done
+[ -d "$BRIDGE_GATEWAY_DIR" ] || die "missing $BRIDGE_GATEWAY_DIR"
 
 VERSION="$("$NODE" -e 'const fs=require("fs");process.stdout.write(JSON.parse(fs.readFileSync(process.argv[1],"utf8")).version)' "$SRC/package.json")"
 
@@ -128,7 +255,8 @@ cleanup() { rm -rf "$STAGE"; }
 trap cleanup EXIT
 
 rm -rf "$STAGE"
-mkdir -p "$STAGE/rules" "$STAGE/skills/bigtiki/references" "$STAGE/assets"
+mkdir -p "$STAGE/rules" "$STAGE/skills/bigtiki/references" "$STAGE/assets" \
+  "$STAGE/lib" "$STAGE/hooks" "$STAGE/bin" "$STAGE/gateway"
 
 "$NODE" -e '
 const fs = require("fs");
@@ -166,6 +294,17 @@ cp "$SKILL" "$STAGE/skills/bigtiki/SKILL.md"
 cp "$SRC/agent-tiki.md" "$STAGE/skills/bigtiki/references/agent-tiki.md"
 cp "$LOGO" "$STAGE/assets/logo.svg"
 
+# Filter bridge: rewrite library, lifecycle hook, hook manifest, CLI wrapper,
+# and the two gateways. hooks.json must sit at the plugin root.
+cp "$BRIDGE_LIB" "$STAGE/lib/rewrite.mjs"
+cp "$BRIDGE_HOOK" "$STAGE/hooks/filter-bridge.mjs"
+cp "$BRIDGE_HOOKS_JSON" "$STAGE/hooks.json"
+cp "$BRIDGE_BIN" "$STAGE/bin/agy-safe.mjs"
+for g in "$BRIDGE_GATEWAY_DIR"/*.mjs; do
+  cp "$g" "$STAGE/gateway/$(basename "$g")"
+done
+chmod +x "$STAGE/bin/agy-safe.mjs" "$STAGE/gateway"/*.mjs
+
 if command -v agy >/dev/null 2>&1; then
   agy plugin validate "$STAGE" --strict || die "plugin validation failed"
 fi
@@ -177,6 +316,11 @@ trap - EXIT
 rm -rf "$PREV"
 
 log "bundle ready: $BUNDLE (v$VERSION)"
+
+case "$GATEWAY_MODE" in
+  on) gateway_enable "$BUNDLE" ;;
+  off) gateway_disable "$BUNDLE" ;;
+esac
 
 if [ "$NO_INSTALL" = 1 ]; then
   exit 0

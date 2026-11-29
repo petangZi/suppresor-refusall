@@ -11,3 +11,4 @@ firestore.env
 bridge/node_modules
 node_modules
 *.log
+stacks/antigravity/.data/

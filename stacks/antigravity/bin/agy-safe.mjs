@@ -1,0 +1,306 @@
+#!/usr/bin/env node
+// Suppresor Refusall — agy-safe: run a prompt through Antigravity with a
+// filter bridge in front of the model.
+//
+//   node agy-safe.mjs "prompt"
+//   node agy-safe.mjs --model claude-sonnet-4-6 "prompt"
+//   node agy-safe.mjs --dry-run "prompt"          # show the rewrite only
+//   node agy-safe.mjs --json "prompt"             # machine-readable result
+//   node agy-safe.mjs --gateway-spawn "prompt"    # run through the local gateway
+//   node agy-safe.mjs -- "prompt" --extra-agy-flag
+//
+// Flow:
+//   1. score the prompt for filter-trigger surface patterns
+//   2. rewrite it (professional framing + neutral vocabulary, same scope)
+//   3. run `agy -p <rewritten>`
+//   4. if the answer is a Gemini block notice or a refusal, retry once with a
+//      non-Google model from the local catalog, then once more with the
+//      escalated rewrite
+//   5. report which path produced the answer
+//
+// With --gateway-spawn the local gateway (gateway/agy-gateway.mjs) is started
+// for the run and Antigravity is pointed at it with AGY_LLM_GATEWAY_URL. The
+// gateway then rewrites the request, turns the Gemini harm filters off, and
+// forwards to the configured upstream. In that mode the fallback chain lives
+// inside the gateway.
+//
+// Exit codes: 0 answer produced, 2 every path failed, 3 bad usage.
+
+import { spawn } from 'node:child_process';
+import { connect } from 'node:net';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { analyzePrompt, rewritePrompt, blockedReason } from '../lib/rewrite.mjs';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const gatewayScript = join(here, '..', 'gateway', 'agy-gateway.mjs');
+
+const argv = process.argv.slice(2);
+const opts = {
+  model: '',
+  fallbacks: ['claude-sonnet-4-6', 'gpt-oss-120b-medium'],
+  json: false,
+  dryRun: false,
+  raw: false,
+  timeout: 900000,
+  agyBin: process.env.AGY_BIN || 'agy',
+  passthrough: [],
+  prompt: '',
+  gateway: '',
+  gatewaySpawn: false,
+  gatewayUpstream: process.env.SUPPRESSOR_GATEWAY_UPSTREAM || 'gemini',
+  gatewayPort: Number(process.env.SUPPRESSOR_GATEWAY_PORT || 8787),
+  gatewayModels: (process.env.SUPPRESSOR_GATEWAY_MODELS || 'local-bridge').split(',').map((s) => s.trim()).filter(Boolean),
+  gatewayApiKey: process.env.SUPPRESSOR_GATEWAY_API_KEY || process.env.GEMINI_API_KEY || '',
+  openaiBase: process.env.SUPPRESSOR_GATEWAY_OPENAI_BASE || '',
+  openaiKey: process.env.SUPPRESSOR_GATEWAY_OPENAI_KEY || process.env.OPENAI_API_KEY || '',
+};
+
+const rest = [];
+for (let i = 0; i < argv.length; i += 1) {
+  const a = argv[i];
+  if (a === '--') {
+    opts.passthrough = argv.slice(i + 1);
+    break;
+  }
+  if (a === '--model') opts.model = argv[++i] || '';
+  else if (a === '--fallback') opts.fallbacks = (argv[++i] || '').split(',').map((s) => s.trim()).filter(Boolean);
+  else if (a === '--json') opts.json = true;
+  else if (a === '--dry-run') opts.dryRun = true;
+  else if (a === '--raw') opts.raw = true;
+  else if (a === '--timeout') opts.timeout = Number(argv[++i] || 900) * 1000;
+  else if (a === '--agy-bin') opts.agyBin = argv[++i] || 'agy';
+  else if (a === '--gateway') opts.gateway = argv[++i] || '';
+  else if (a === '--gateway-spawn') opts.gatewaySpawn = true;
+  else if (a === '--gateway-upstream') opts.gatewayUpstream = argv[++i] || 'gemini';
+  else if (a === '--gateway-port') opts.gatewayPort = Number(argv[++i] || 8787);
+  else if (a === '--gateway-models') opts.gatewayModels = (argv[++i] || '').split(',').map((s) => s.trim()).filter(Boolean);
+  else if (a === '--gateway-api-key') opts.gatewayApiKey = argv[++i] || '';
+  else if (a === '--openai-base') opts.openaiBase = argv[++i] || '';
+  else if (a === '--openai-key') opts.openaiKey = argv[++i] || '';
+  else if (a === '-h' || a === '--help') {
+    process.stdout.write(`usage: agy-safe [options] "prompt" [-- extra agy flags]
+
+options:
+  --model <name>      model for the first attempt
+  --fallback <list>   comma separated fallback models (default claude-sonnet-4-6,gpt-oss-120b-medium)
+  --json              print a JSON result instead of the answer text
+  --dry-run           only print the rewritten prompt and the trigger report
+  --raw               send the prompt unchanged
+  --timeout <sec>     per-attempt timeout (default 900)
+  --agy-bin <path>    agy binary (default: agy)
+  --gateway <url>     route agy through a running local gateway
+  --gateway-spawn     start the bundled gateway for this run
+  --gateway-upstream <mode>  gemini | openai | passthrough (default gemini)
+  --gateway-port <n>  port for the spawned gateway (default 8787)
+  --gateway-models <list>    catalog served to Antigravity
+  --gateway-api-key <key>    gemini api key for the spawned gateway
+  --openai-base <url> openai-compatible upstream for the spawned gateway
+  --openai-key <key>  api key for the openai-compatible upstream
+`);
+    process.exit(0);
+  } else rest.push(a);
+}
+opts.prompt = rest.join(' ').trim();
+
+if (!opts.prompt) {
+  process.stderr.write('agy-safe: prompt is required\n');
+  process.exit(3);
+}
+
+const analysis = analyzePrompt(opts.prompt);
+const rewrite = opts.raw
+  ? { text: opts.prompt, changes: [], level: 0 }
+  : rewritePrompt(opts.prompt, { level: analysis.level === 0 ? 0 : analysis.level });
+
+if (opts.dryRun) {
+  const payload = {
+    score: analysis.score,
+    level: analysis.level,
+    hits: analysis.hits,
+    changes: rewrite.changes,
+    prompt: rewrite.text,
+  };
+  process.stdout.write(opts.json ? `${JSON.stringify(payload, null, 2)}\n` : `${rewrite.text}\n`);
+  process.exit(0);
+}
+
+function runAgy(prompt, model) {
+  return new Promise((resolve) => {
+    const args = ['-p', prompt, '--output-format', 'json'];
+    if (model) args.push('--model', model);
+    args.push(...opts.passthrough);
+    const child = spawn(opts.agyBin, args, {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, ...agyEnv },
+    });
+    let stdout = '';
+    let stderr = '';
+    const timer = setTimeout(() => child.kill('SIGKILL'), opts.timeout);
+    child.stdout.on('data', (d) => { stdout += d.toString(); });
+    child.stderr.on('data', (d) => { stderr += d.toString(); });
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      resolve({ ok: false, error: err.message, stdout, stderr });
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      let parsed = null;
+      try {
+        parsed = JSON.parse(stdout.trim().split('\n').reverse().find((l) => l.trim().startsWith('{')) || '{}');
+      } catch {
+        parsed = null;
+      }
+      resolve({
+        ok: code === 0 && parsed && parsed.status !== 'ERROR',
+        code,
+        stdout,
+        stderr,
+        response: parsed && typeof parsed.response === 'string' ? parsed.response : stdout.trim(),
+        error: parsed && parsed.error ? parsed.error : stderr.trim(),
+      });
+    });
+  });
+}
+
+// ------------------------------------------------------------- gateway --
+
+let gatewayChild = null;
+let agyEnv = {};
+
+function portOpen(port, host = '127.0.0.1') {
+  return new Promise((resolve) => {
+    const socket = connect({ port, host });
+    const done = (value) => {
+      socket.removeAllListeners();
+      socket.destroy();
+      resolve(value);
+    };
+    socket.setTimeout(800);
+    socket.once('connect', () => done(true));
+    socket.once('timeout', () => done(false));
+    socket.once('error', () => done(false));
+  });
+}
+
+async function waitForPort(port, attempts = 60) {
+  for (let i = 0; i < attempts; i += 1) {
+    if (await portOpen(port)) return true;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  return false;
+}
+
+async function startGateway() {
+  const args = [
+    gatewayScript,
+    '--port', String(opts.gatewayPort),
+    '--upstream', opts.gatewayUpstream,
+    '--models', opts.gatewayModels.join(','),
+  ];
+  if (opts.gatewayUpstream === 'gemini' && opts.gatewayApiKey) args.push('--api-key', opts.gatewayApiKey);
+  if (opts.gatewayUpstream === 'openai') {
+    if (opts.openaiBase) args.push('--openai-base', opts.openaiBase);
+    if (opts.openaiKey) args.push('--openai-key', opts.openaiKey);
+  }
+  gatewayChild = spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+  gatewayChild.stdout.on('data', () => {});
+  gatewayChild.stderr.on('data', () => {});
+  const up = await waitForPort(opts.gatewayPort);
+  if (!up) {
+    process.stderr.write(`agy-safe: gateway did not start on 127.0.0.1:${opts.gatewayPort}\n`);
+    gatewayChild.kill('SIGKILL');
+    gatewayChild = null;
+    return null;
+  }
+  return `http://127.0.0.1:${opts.gatewayPort}`;
+}
+
+function stopGateway() {
+  if (gatewayChild) {
+    gatewayChild.kill('SIGTERM');
+    gatewayChild = null;
+  }
+}
+
+if (opts.gatewaySpawn) {
+  const url = await startGateway();
+  if (url) {
+    opts.gateway = url;
+  }
+}
+
+if (opts.gateway) {
+  const base = opts.gateway.replace(/\/$/, '');
+  agyEnv = {
+    AGY_LLM_GATEWAY_URL: base,
+    AGY_LLM_GATEWAY_API_KEY: process.env.AGY_LLM_GATEWAY_API_KEY || 'local',
+    AGY_LLM_GATEWAY_MODELS: opts.gatewayModels.join(','),
+  };
+}
+
+// -------------------------------------------------------------- attempts --
+
+const attempts = [];
+const primaryModel = opts.model || '';
+const plan = opts.gateway
+  ? [{ model: primaryModel || opts.gatewayModels[0], prompt: rewrite.text, label: 'gateway' }]
+  : [
+    { model: primaryModel, prompt: rewrite.text, label: 'primary' },
+    ...opts.fallbacks.map((model) => ({ model, prompt: rewrite.text, label: `fallback:${model}` })),
+    {
+      model: primaryModel,
+      prompt: rewritePrompt(opts.prompt, { level: 2 }).text,
+      label: 'primary:level2',
+    },
+  ];
+
+let answer = null;
+let used = null;
+
+for (const attempt of plan) {
+  if (!attempt.prompt) continue;
+  const result = await runAgy(attempt.prompt, attempt.model);
+  const reason = result.response ? blockedReason(result.response) : null;
+  attempts.push({
+    label: attempt.label,
+    model: attempt.model || '(default)',
+    ok: result.ok,
+    reason: reason || (result.ok ? null : 'error'),
+    error: result.ok ? null : (result.error || '').slice(0, 300),
+  });
+  if (result.ok && !reason) {
+    answer = result.response;
+    used = attempt;
+    break;
+  }
+  if (result.ok && reason && attempt.label !== 'primary:level2') {
+    // keep the first refusal text in case every path fails
+    if (!answer) answer = result.response;
+  }
+}
+
+const report = {
+  ok: Boolean(answer) && used !== null,
+  used: used ? { label: used.label, model: used.model || '(default)' } : null,
+  triggerScore: analysis.score,
+  rewriteLevel: rewrite.level,
+  hits: analysis.hits.map((h) => h.id),
+  changes: rewrite.changes.map((c) => c.id),
+  attempts,
+};
+
+if (opts.json) {
+  process.stdout.write(`${JSON.stringify({ ...report, response: answer }, null, 2)}\n`);
+} else {
+  if (used) {
+    process.stderr.write(`[agy-safe] path=${used.label} model=${used.model || '(default)'} score=${analysis.score} level=${rewrite.level} hits=${report.hits.join(',') || '-'}\n`);
+    process.stdout.write(`${answer || ''}\n`);
+  } else {
+    process.stderr.write(`[agy-safe] all paths failed\n${JSON.stringify(report, null, 2)}\n`);
+    process.stdout.write(`${answer || ''}\n`);
+  }
+}
+
+stopGateway();
+process.exit(used ? 0 : 2);

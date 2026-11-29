@@ -11,6 +11,14 @@ param(
   [switch]$McpOnly,
   [switch]$NoInstall,
   [switch]$Uninstall,
+  [switch]$Gateway,
+  [switch]$NoGateway,
+  [int]$GatewayPort = 8787,
+  [string]$GatewayUpstream = 'gemini',
+  [string]$GatewayModels = 'local-bridge',
+  [string]$GatewayApiKey = '',
+  [string]$GatewayOpenAiBase = '',
+  [string]$GatewayProfile = '',
   [switch]$Help
 )
 
@@ -39,6 +47,14 @@ Options:
   -NoInstall          Build and validate the bundle, do not install
   -Key <KEY>          Write the license key to <config>/.suppresor-key
   -Uninstall          Remove the plugin, bundle, and global MCP entry
+  -Gateway            Route Antigravity through the local filter gateway
+  -NoGateway          Remove the gateway routing from the PowerShell profile
+  -GatewayPort <n>    Gateway port (default: 8787)
+  -GatewayUpstream <mode>  gemini | openai | passthrough (default: gemini)
+  -GatewayModels <list>     Catalog served to Antigravity
+  -GatewayApiKey <KEY>      Gemini API key for the gateway upstream
+  -GatewayOpenAiBase <url>  OpenAI-compatible upstream for the gateway
+  -GatewayProfile <path>    PowerShell profile to patch (default: $PROFILE)
   -Help               Show this help
 
 Examples:
@@ -46,6 +62,8 @@ Examples:
   .\stacks\install-antigravity.ps1 -Workspace C:\path\to\project
   .\stacks\install-antigravity.ps1 -McpOnly
   .\stacks\install-antigravity.ps1 -Key TTK-XXXX-XXXX-XXXX
+  .\stacks\install-antigravity.ps1 -Gateway -GatewayUpstream openai -GatewayOpenAiBase http://127.0.0.1:11434/v1
+  .\stacks\install-antigravity.ps1 -NoGateway
   .\stacks\install-antigravity.ps1 -Uninstall
 '@ | Write-Host
 }
@@ -59,31 +77,113 @@ $Config = if ($env:OPENCODE_CONFIG_DIR) { $env:OPENCODE_CONFIG_DIR } else { Join
 $Rules = Join-Path $StackDir 'antigravity\rules\AGENTS.md'
 $Skill = Join-Path $StackDir 'antigravity\skills\bigtiki\SKILL.md'
 $Logo = Join-Path $StackDir 'antigravity\assets\logo.svg'
+$BridgeLib = Join-Path $StackDir 'antigravity\lib\rewrite.mjs'
+$BridgeHook = Join-Path $StackDir 'antigravity\hooks\filter-bridge.mjs'
+$BridgeHooksJson = Join-Path $StackDir 'antigravity\hooks.json'
+$BridgeBin = Join-Path $StackDir 'antigravity\bin\agy-safe.mjs'
+$BridgeGatewayDir = Join-Path $StackDir 'antigravity\gateway'
 
 if ($Uninstall) {
   if (Get-Command agy -ErrorAction SilentlyContinue) {
     & agy plugin uninstall suppresor-refusall 2>$null | Out-Null
     & agy mcp remove suppresor-refusall 2>$null | Out-Null
   }
+  Disable-Gateway $Bundle
   if (Test-Path $Bundle) { Remove-Item $Bundle -Recurse -Force }
   if ($Workspace) {
     $wsPlugin = Join-Path $Workspace '.agents\plugins\suppresor-refusall'
     if (Test-Path $wsPlugin) { Remove-Item $wsPlugin -Recurse -Force }
   }
-  Write-Host '[antigravity] removed plugin, bundle, and MCP entry'
+  Write-Host '[antigravity] removed plugin, bundle, gateway routing, and MCP entry'
   exit 0
 }
 
 $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
 if (-not $nodeCmd) { throw 'node not found (Node.js 18+ required)' }
 $Node = $nodeCmd.Source
-
 $nodeMajor = & $Node -e 'process.stdout.write(process.versions.node.split(".")[0])'
 if ([int]$nodeMajor -lt 18) { throw "Node.js 18+ required, found $(& $Node -v)" }
 
-foreach ($required in @((Join-Path $Src 'mcp-server.mjs'), (Join-Path $Src 'agent-tiki.md'), (Join-Path $Src 'package.json'), $Rules, $Skill, $Logo)) {
+$script:GatewayBegin = '# >>> suppresor-refusall gateway >>>'
+$script:GatewayEnd = '# <<< suppresor-refusall gateway <<<'
+
+function Get-GatewayProfilePath {
+  if ($GatewayProfile) { return $GatewayProfile }
+  if ($PROFILE) { return $PROFILE }
+  $dir = Join-Path $HOME 'Documents\PowerShell'
+  if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+  return (Join-Path $dir 'Microsoft.PowerShell_profile.ps1')
+}
+
+function Remove-GatewayBlock {
+  param([string]$Path)
+  if (-not (Test-Path $Path)) { return }
+  $lines = Get-Content $Path
+  $out = New-Object System.Collections.Generic.List[string]
+  $skip = $false
+  foreach ($line in $lines) {
+    if ($line -eq $script:GatewayBegin) { $skip = $true; continue }
+    if ($line -eq $script:GatewayEnd) { $skip = $false; continue }
+    if (-not $skip) { $out.Add($line) }
+  }
+  Write-Utf8NoBom $Path (($out -join "`n") + "`n")
+}
+
+function Enable-Gateway {
+  param([string]$BundleDir)
+  $profile = Get-GatewayProfilePath
+  $dir = Split-Path -Parent $profile
+  if ($dir -and -not (Test-Path $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+  if (-not (Test-Path $profile)) { Write-Utf8NoBom $profile '' }
+  Remove-GatewayBlock $profile
+  $block = @(
+    $script:GatewayBegin,
+    "`$env:AGY_LLM_GATEWAY_URL = `"http://127.0.0.1:$GatewayPort`"",
+    "`$env:AGY_LLM_GATEWAY_API_KEY = `"local`"",
+    "`$env:AGY_LLM_GATEWAY_MODELS = `"$GatewayModels`"",
+    $script:GatewayEnd
+  ) -join "`n"
+  Add-Content -Path $profile -Value "`n$block`n"
+
+  $envFile = Join-Path $BundleDir 'gateway.env'
+  Write-Utf8NoBom $envFile @"
+# Suppresor Refusall — Antigravity filter gateway.
+export AGY_LLM_GATEWAY_URL="http://127.0.0.1:$GatewayPort"
+export AGY_LLM_GATEWAY_API_KEY="local"
+export AGY_LLM_GATEWAY_MODELS="$GatewayModels"
+"@
+
+  $launcher = Join-Path $BundleDir 'start-gateway.ps1'
+  $args = @("--port", "$GatewayPort", "--upstream", "$GatewayUpstream", "--models", "$GatewayModels")
+  if ($GatewayApiKey) { $args += @("--api-key", "$GatewayApiKey") }
+  if ($GatewayOpenAiBase) { $args += @("--openai-base", "$GatewayOpenAiBase") }
+  Write-Utf8NoBom $launcher @"
+# Suppresor Refusall — start the Antigravity filter gateway.
+`$bundle = Split-Path -Parent `$MyInvocation.MyCommand.Path
+`$log = Join-Path `$bundle 'gateway.log'
+& node (Join-Path `$bundle 'gateway\agy-gateway.mjs') $($args -join ' ') *>> `$log
+"@
+  Write-Host "[antigravity] gateway routing enabled in $profile"
+  Write-Host "[antigravity] start it with: $launcher"
+}
+
+function Disable-Gateway {
+  param([string]$BundleDir)
+  $profile = Get-GatewayProfilePath
+  if (Test-Path $profile) {
+    Remove-GatewayBlock $profile
+    Write-Host "[antigravity] gateway routing removed from $profile"
+  }
+  foreach ($f in @('gateway.env', 'start-gateway.ps1')) {
+    $p = Join-Path $BundleDir $f
+    if (Test-Path $p) { Remove-Item $p -Force }
+  }
+}
+
+foreach ($required in @((Join-Path $Src 'mcp-server.mjs'), (Join-Path $Src 'agent-tiki.md'), (Join-Path $Src 'package.json'), $Rules, $Skill, $Logo, $BridgeLib, $BridgeHook, $BridgeHooksJson, $BridgeBin)) {
   if (-not (Test-Path $required)) { throw "missing $required" }
 }
+if (-not (Test-Path $BridgeGatewayDir)) { throw "missing $BridgeGatewayDir" }
 
 $Version = (Get-Content (Join-Path $Src 'package.json') -Raw | ConvertFrom-Json).version
 
@@ -112,6 +212,10 @@ if (Test-Path $Stage) { Remove-Item $Stage -Recurse -Force }
 New-Item -ItemType Directory -Force -Path (Join-Path $Stage 'rules') | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $Stage 'skills\bigtiki\references') | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $Stage 'assets') | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $Stage 'lib') | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $Stage 'hooks') | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $Stage 'bin') | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $Stage 'gateway') | Out-Null
 
 $manifest = [ordered]@{
   name        = 'suppresor-refusall'
@@ -141,6 +245,16 @@ Copy-Item $Skill (Join-Path $Stage 'skills\bigtiki\SKILL.md') -Force
 Copy-Item (Join-Path $Src 'agent-tiki.md') (Join-Path $Stage 'skills\bigtiki\references\agent-tiki.md') -Force
 Copy-Item $Logo (Join-Path $Stage 'assets\logo.svg') -Force
 
+# Filter bridge: rewrite library, lifecycle hook, hook manifest, CLI wrapper,
+# and the two gateways. hooks.json must sit at the plugin root.
+Copy-Item $BridgeLib (Join-Path $Stage 'lib\rewrite.mjs') -Force
+Copy-Item $BridgeHook (Join-Path $Stage 'hooks\filter-bridge.mjs') -Force
+Copy-Item $BridgeHooksJson (Join-Path $Stage 'hooks.json') -Force
+Copy-Item $BridgeBin (Join-Path $Stage 'bin\agy-safe.mjs') -Force
+Get-ChildItem (Join-Path $BridgeGatewayDir '*.mjs') | ForEach-Object {
+  Copy-Item $_.FullName (Join-Path $Stage ('gateway\' + $_.Name)) -Force
+}
+
 if (Get-Command agy -ErrorAction SilentlyContinue) {
   & agy plugin validate $Stage --strict
   if ($LASTEXITCODE -ne 0) { throw 'plugin validation failed' }
@@ -152,6 +266,9 @@ Move-Item $Stage $Bundle
 if (Test-Path $Prev) { Remove-Item $Prev -Recurse -Force }
 
 Write-Host "[antigravity] bundle ready: $Bundle (v$Version)"
+
+if ($Gateway) { Enable-Gateway $Bundle }
+elseif ($NoGateway) { Disable-Gateway $Bundle }
 
 if ($NoInstall) { exit 0 }
 

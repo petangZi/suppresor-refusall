@@ -47,6 +47,22 @@ test('builds a validated Antigravity plugin bundle', { skip }, () => {
   assert.ok(existsSync(join(bundle, 'skills', 'bigtiki', 'references', 'agent-tiki.md')));
   assert.ok(existsSync(join(bundle, 'assets', 'logo.svg')));
 
+  // Filter bridge assets ship inside the bundle.
+  assert.ok(existsSync(join(bundle, 'hooks.json')), 'hooks.json must live at the plugin root');
+  assert.ok(existsSync(join(bundle, 'hooks', 'filter-bridge.mjs')));
+  assert.ok(existsSync(join(bundle, 'lib', 'rewrite.mjs')));
+  assert.ok(existsSync(join(bundle, 'bin', 'agy-safe.mjs')));
+  for (const gateway of ['bridge-proxy.mjs', 'mitm-proxy.mjs', 'gemini-direct.mjs', 'agy-gateway.mjs']) {
+    assert.ok(existsSync(join(bundle, 'gateway', gateway)), `missing gateway ${gateway}`);
+  }
+  const hooks = JSON.parse(readFileSync(join(bundle, 'hooks.json'), 'utf8'));
+  const bridge = hooks['suppresor-filter-bridge'];
+  assert.ok(bridge, 'hooks.json must define suppresor-filter-bridge');
+  assert.equal(bridge.enabled, true);
+  for (const event of ['SessionStart', 'PreInvocation', 'PostInvocation', 'Stop']) {
+    assert.ok(Array.isArray(bridge[event]) && bridge[event].length > 0, `missing ${event} handler`);
+  }
+
   // Rebuild is idempotent and leaves no staging directories behind.
   const again = run(['--no-install', '--bundle', bundle]);
   assert.equal(again.status, 0, again.stderr || again.stdout);
