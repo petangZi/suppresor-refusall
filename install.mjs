@@ -31,7 +31,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createInterface } from "node:readline/promises";
 
-const VERSION = "2.15.9";
+const VERSION = "2.16.0";
 const DEFAULT_REPO = "petangZi/suppresor-refusall";
 const DEFAULT_BRANCH = "main";
 const MANIFEST = ".suppresor-install.json";
@@ -65,6 +65,7 @@ function parseArgs(argv) {
     mode: "auto",
     doctor: false,
     repair: false,
+    update: false,
     help: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -87,6 +88,7 @@ function parseArgs(argv) {
       case "--remote": out.remote = true; break;
       case "--repair": out.repair = true; break;
       case "--doctor": out.doctor = true; break;
+      case "--update": out.update = true; break;
       case "--no-verify":
       case "--skip-verify": out.verify = false; break;
       case "--require-license": out.requireLicense = true; break;
@@ -117,6 +119,8 @@ Options:
   --remote          Force download from GitHub raw even if local files exist
   --repair          Reinstall over an existing setup, reusing the stored key
   --doctor          Check an existing install without changing files
+  --update          Check for a new release and update every detected target
+                    (add --check, --watch, --interval <sec> to refine it)
   --branch <NAME>   GitHub branch (default: main)
   --mode <v1|v2>    Force config format (default: auto-detect)
   --no-verify       Skip the Firestore license check (offline install)
@@ -397,6 +401,8 @@ const FILES = [
   "stacks/install-stack.sh",
   "stacks/install-stack.ps1",
   "scripts/update-config.mjs",
+  "scripts/update.mjs",
+  "install.mjs",
 ];
 
 const AGENT_SOURCES = [
@@ -425,6 +431,8 @@ const MIN_BYTES = {
   "gate-client.mjs": 1000,
   "firestore-client.js": 2000,
   "scripts/update-config.mjs": 1000,
+  "scripts/update.mjs": 1000,
+  "install.mjs": 1000,
   "package.json": 100,
   "themes/suppresor-red.json": 100,
 };
@@ -443,6 +451,8 @@ const CRITICAL_JS = [
   "gate-client.mjs",
   "firestore-client.js",
   "scripts/update-config.mjs",
+  "scripts/update.mjs",
+  "install.mjs",
 ];
 
 function validateStaged(stageDir) {
@@ -747,7 +757,26 @@ function doctor(configDir) {
 }
 
 async function main() {
-  const args = parseArgs(process.argv.slice(2));
+  const rawArgs = process.argv.slice(2);
+
+  // The updater owns its own flags. Handle it before argument parsing so
+  // --check, --watch, and friends are forwarded untouched.
+  if (rawArgs.includes("--update")) {
+    nodeVersion();
+    const updater = join(HERE, "scripts", "update.mjs");
+    if (!existsSync(updater)) {
+      fail("updater not found next to the installer: scripts/update.mjs");
+    }
+    const passthrough = rawArgs.filter((arg) => arg !== "--update");
+    const result = spawnSync(process.execPath, [updater, ...passthrough], {
+      stdio: "inherit",
+      cwd: HERE,
+      timeout: 0,
+    });
+    process.exit(result.status === null ? 1 : result.status);
+  }
+
+  const args = parseArgs(rawArgs);
   if (args.help) { usage(); return; }
   nodeVersion();
 

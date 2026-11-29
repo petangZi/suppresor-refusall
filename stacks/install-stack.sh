@@ -26,4 +26,13 @@ if [[ -f "$dest" ]]; then
   cp "$dest" "$dest.bak"
 fi
 cp "$src" "$dest"
+
+# Record the install so `scripts/update.mjs` can refresh this file later.
+dest_abs="$(cd "$(dirname "$dest")" && pwd)/$(basename "$dest")"
+state_dir="${SUPPRESOR_STATE_DIR:-$HOME/.suppresor-refusall}"
+registry="$state_dir/stacks.jsonl"
+mkdir -p "$state_dir"
+printf '{"stack":"%s","file":"%s","path":"%s"}\n' "$stack" "$file" "$dest_abs" >> "$registry"
+
 echo "installed $stack -> $dest"
+echo "registered  $stack -> $registry"

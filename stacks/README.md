@@ -29,6 +29,38 @@ powershell -File .\stacks\install-stack.ps1 -Stack codex -Target C:\path\to\proj
 
 Existing file is copied to `.bak` before replacement.
 
+## Update
+
+Satu command memperbarui semua target yang terpasang — plugin OpenCode,
+plugin Antigravity, dan file stack:
+
+```bash
+./stacks/install-antigravity.sh --help   # stack installer punya flag --gateway
+node install.mjs --update                 # dari checkout repo
+npx --yes github:petangZi/suppresor-refusall --update
+```
+
+```bash
+node scripts/update.mjs --check              # status saja, exit 1 kalau ada versi baru
+node scripts/update.mjs --watch              # cek terus-menerus, update otomatis
+node scripts/update.mjs --watch --interval 900
+node scripts/update.mjs --target antigravity
+node scripts/update.mjs --scan /path/to/project
+node scripts/update.mjs --json
+```
+
+Deteksi harness:
+
+| Target | Sumber deteksi | Aksi update |
+|---|---|---|
+| OpenCode | `<config>/plugins/suppresor-refusall/` | installer universal `--repair` |
+| Antigravity | `~/.gemini/config/plugins/suppresor-refusall/` atau `~/.suppresor-antigravity/` | bangun ulang bundle plugin |
+| Stack files | `~/.suppresor-refusall/stacks.jsonl` (dicatat installer stack) | tulis ulang file, sisakan `.bak` |
+
+Stack yang dipasang manual bisa dideteksi dengan `--scan <dir>`: updater
+mencari `SOUL.md`, `AGENTS.md`, dan `CLAUDE.md` yang membawa marker stack
+milik repo ini.
+
 ## Antigravity
 
 Antigravity does not load OpenCode plugins. The installer builds a native

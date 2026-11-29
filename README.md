@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version" src="https://img.shields.io/badge/version-2.15.9-e01f3d">
+  <img alt="Version" src="https://img.shields.io/badge/version-2.16.0-e01f3d">
   <img alt="License" src="https://img.shields.io/badge/license-MIT-22c55e">
   <img alt="Platforms" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Termux-3f3f46">
   <img alt="OpenCode" src="https://img.shields.io/badge/OpenCode-V1%20%2B%20V2-8f1026">
@@ -92,6 +92,57 @@ npx --yes github:petangZi/suppresor-refusall --repair
 Kalau `--doctor` bilang ada yang kurang, jalankan `--repair`. Agent `tiki`
 juga di-self-heal setiap OpenCode boot, jadi file yang terhapus otomatis
 kembali.
+
+### Update — satu command
+
+Satu perintah cek versi terbaru lalu memperbarui **semua** target yang
+terpasang: plugin OpenCode, plugin Antigravity, dan file stack
+(`SOUL.md` / `AGENTS.md` / `CLAUDE.md`) yang pernah di-install.
+
+```bash
+# cek + update semua target yang terdeteksi
+npx --yes github:petangZi/suppresor-refusall --update
+
+# status saja, exit code 1 kalau ada versi baru (dipakai di CI)
+npx --yes github:petangZi/suppresor-refusall --update --check
+
+# cek terus-menerus, update otomatis begitu versi baru muncul
+npx --yes github:petangZi/suppresor-refusall --update --watch --interval 900
+
+# hanya satu target
+npx --yes github:petangZi/suppresor-refusall --update --target antigravity
+```
+
+Dari checkout lokal:
+
+```bash
+node install.mjs --update
+node scripts/update.mjs --check --json
+npm run update
+```
+
+Yang dilakukan updater:
+
+| Target | Harness | Aksi |
+|---|---|---|
+| `opencode` | OpenCode CLI/IDE | jalankan installer universal dengan `--repair` |
+| `antigravity` | Antigravity IDE + `agy` | bangun ulang bundle plugin native |
+| `stack:*` | Hermes / Codex / Claude / OpenCode | tulis ulang file stack, sisakan `.bak` |
+
+Deteksi harness otomatis: folder plugin OpenCode, folder plugin Antigravity,
+dan registry stack yang dicatat `stacks/install-stack.sh` saat install
+(`~/.suppresor-refusall/stacks.jsonl`). Stack yang missed bisa ditambah
+dengan `--scan /path/to/project`.
+
+Semua env-nya bisa dioverride untuk tes atau mirror internal:
+
+```bash
+SUPPRESOR_UPDATE_REPO=petangZi/suppresor-refusall
+SUPPRESOR_UPDATE_BRANCH=main
+SUPPRESSOR_UPDATE_API=https://api.github.com
+SUPPRESSOR_UPDATE_RAW=https://raw.githubusercontent.com
+SUPPRESSOR_STATE_DIR=~/.suppresor-refusall
+```
 
 ### Kalau update OpenCode
 
@@ -211,6 +262,27 @@ opencode mcp list        # ✓ suppresor-refusall  connected
 5. Pilih agent **BIGTIKI** di agent list (default). Tiki lain cuma subagent.
 
 ---
+
+## Yang baru di 2.16.0
+
+- **Command update** — `node install.mjs --update` (atau
+  `npx --yes github:petangZi/suppresor-refusall --update`) cek versi terbaru
+  lalu memperbarui semua target yang terdeteksi: plugin OpenCode, plugin
+  Antigravity, dan file stack Hermes/Codex/Claude/OpenCode. Flag: `--check`
+  (status saja, exit 1 kalau ada versi baru), `--watch --interval <detik>`
+  (cek terus-menerus, update otomatis), `--target <id>`, `--scan <dir>`,
+  `--json`, `--dry-run`, `--no-verify`.
+- **Deteksi harness otomatis** — updater memindai folder plugin OpenCode,
+  folder plugin Antigravity, dan registry stack yang dicatat installer stack
+  (`~/.suppresor-refusall/stacks.jsonl`), jadi dia tahu stack apa dan harness
+  apa yang sedang dipakai.
+- **Updater ikut ter-install** — `install.mjs` dan `scripts/update.mjs` sekarang
+  ikut ke folder plugin, jadi `node ~/.config/opencode/plugins/suppresor-refusall/scripts/update.mjs`
+  jalan tanpa clone repo.
+- **Installer stack mencatat registry** — `stacks/install-stack.sh` dan
+  `install-stack.ps1` menulis target yang di-install ke
+  `~/.suppresor-refusall/stacks.jsonl`, supaya file stack lama bisa di-refresh
+  oleh command update.
 
 ## Yang baru di 2.15.9
 

@@ -4,6 +4,46 @@ All notable changes to Suppresor Refusall by Redz are documented here.
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [2.16.0] - 2026-11-29
+
+### Added
+- `scripts/update.mjs` — the update command. It detects every installed copy
+  (OpenCode plugin, Antigravity plugin and bundle, recorded stack files),
+  compares the installed version against the published one, and refreshes
+  each target with the installer that owns it: the universal installer with
+  `--repair` for OpenCode, a bundle rebuild for Antigravity, and a file
+  rewrite (keeping a `.bak`) for stack files. Flags: `--check` (status only,
+  exit 1 when outdated), `--watch --interval <sec>` (keep checking and update
+  on sight), `--target <id>`, `--scan <dir>`, `--repo`, `--branch`, `--api`,
+  `--raw`, `--config`, `--json`, `--dry-run`, `--no-verify`, `--no-install`,
+  `--local`.
+- `install.mjs --update` forwards every remaining flag to the updater, so
+  `npx --yes github:petangZi/suppresor-refusall --update --watch` works from
+  a clean machine.
+- `install.mjs` and `scripts/update.mjs` are now part of the installed file
+  set, so `node ~/.config/opencode/plugins/suppresor-refusall/scripts/update.mjs`
+  runs without a checkout.
+- `stacks/install-stack.sh` and `stacks/install-stack.ps1` record every
+  installed stack file in `~/.suppresor-refusall/stacks.jsonl`, which is how
+  the updater finds stack files that were installed in a workspace.
+- `tests/update-command.test.mjs` — six tests: version ordering, target
+  detection, `--check` exit code and JSON payload, stack refresh, Antigravity
+  bundle rebuild, and installer forwarding.
+
+### Changed
+- Version bumped to 2.16.0.
+- `package.json` test script now includes `tests/update-command.test.mjs`, and
+  gained the `update`, `update:check`, and `update:watch` scripts.
+
+### Verified
+- Live against GitHub: `node install.mjs --update --check` resolves the
+  published version and reports the OpenCode install as outdated and the
+  Antigravity install as current.
+- Offline against a local static mirror of the repository: `--check` exits 1
+  for outdated targets, a stack file is refreshed with a `.bak` kept, and the
+  Antigravity bundle is rebuilt with the current `plugin.json`, `hooks.json`,
+  `lib/rewrite.mjs`, and `gateway/agy-gateway.mjs`.
+
 ## [2.15.9] - 2026-11-29
 
 ### Added
