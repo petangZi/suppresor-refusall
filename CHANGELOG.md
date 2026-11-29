@@ -4,6 +4,23 @@ All notable changes to Suppresor Refusall by Redz are documented here.
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [2.15.7] - 2026-11-29
+
+### Fixed
+- Removed a live license key that was written into `GUIDE.md` and
+  `admin/mint-ttk.mjs` as an example. The key was pushed to the public
+  repository in 2.15.6. Both files now use the `TTK-XXXX-XXXX-XXXX`
+  placeholder, the tip commit was rewritten, and the remote branch was force
+  pushed so the key no longer exists in the tracked history.
+- The old commit stays reachable by SHA on GitHub as an unreachable object, so
+  that key is burned: it must not be issued. Mint a fresh key with
+  `admin/mint-ttk.mjs --generate --apply`.
+
+### Added
+- `tests/no-secrets.test.mjs`: scans tracked files and the full diff history
+  for GitHub tokens, TTK keys, SRK1 signed keys, and private key blocks. Only
+  the revoked fixtures listed in `tests/fixtures/retired-keys.txt` pass.
+
 ## [2.15.6] - 2026-11-29
 
 ### Added

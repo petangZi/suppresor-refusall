@@ -1,0 +1,14 @@
+# Retired license keys that legitimately appear in history, docs, and tests.
+#
+# Every key below is revoked and unreadable in Firestore (HTTP 404). They are
+# kept as fixtures only. A live credential must NEVER be added here — the
+# secret scan test fails on any new match.
+#
+# Format: one key per line, `#` starts a comment.
+
+TTK-25A0-4906-4AEA
+TTK-20E5-AB7A-2673
+TTK-F0FD-345F-DC82
+TTK-0000-0000-0000
+TTK-AAAA-BBBB-CCCC
+TTK-REVO-KE01-0001

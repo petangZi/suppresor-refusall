@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version" src="https://img.shields.io/badge/version-2.15.6-e01f3d">
+  <img alt="Version" src="https://img.shields.io/badge/version-2.15.7-e01f3d">
   <img alt="License" src="https://img.shields.io/badge/license-MIT-22c55e">
   <img alt="Platforms" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Termux-3f3f46">
   <img alt="OpenCode" src="https://img.shields.io/badge/OpenCode-V1%20%2B%20V2-8f1026">
@@ -211,6 +211,17 @@ opencode mcp list        # ✓ suppresor-refusall  connected
 5. Pilih agent **BIGTIKI** di agent list (default). Tiki lain cuma subagent.
 
 ---
+
+## Yang baru di 2.15.7
+
+- **Key bocor dibersih** — contoh di `GUIDE.md` dan `admin/mint-ttk.mjs` pernah
+  memuat key asli. Sekarang placeholder, commit tip ditulis ulang, dan branch
+  remote di-force-push. Key itu dianggap **burned**: jangan dipakai, mint key
+  baru dengan `node admin/mint-ttk.mjs --generate --apply`.
+- **Secret scan test** — `tests/no-secrets.test.mjs` menyapu file ter-track
+  dan seluruh diff history untuk GitHub token, TTK/SRK1 key, dan private key
+  block. Cuma fixture yang sudah direvoke (`tests/fixtures/retired-keys.txt`)
+  yang lolos.
 
 ## Yang baru di 2.15.6
 
