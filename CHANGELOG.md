@@ -4,6 +4,40 @@ All notable changes to Suppresor Refusall by Redz are documented here.
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [2.16.1] - 2026-11-29
+
+### Added
+- **Content drift detection** — the updater no longer trusts the version
+  number alone. For every target it compares the installed files against the
+  published ones (`install.mjs`, `scripts/update.mjs`, `plugin.js`,
+  `package.json`, `license.mjs` for OpenCode; `hooks.json`,
+  `hooks/filter-bridge.mjs`, `lib/rewrite.mjs`, `gateway/agy-gateway.mjs`,
+  `bin/agy-safe.mjs` for Antigravity; the stack file itself for Hermes,
+  Codex, Claude, and OpenCode stacks) and marks a copy as `drifted` when the
+  content differs. A drifted copy is refreshed even when its version number
+  still matches the published one.
+- `--json` output now carries a `drift` array per target listing the files
+  that differ.
+
+### Changed
+- The OpenCode update always drives the published `install.mjs` from the
+  branch being checked, instead of the copy that sits inside the installed
+  plugin — that copy can be the stale one the run is meant to replace.
+- Version bumped to 2.16.1.
+
+### Fixed
+- The license-fallback warning now names the real failure line
+  (`License key invalid…` / `key tidak ditemukan di Firestore accessKeys…`)
+  instead of the generic "Verifying license key…" step.
+
+### Verified
+- `node --test tests/update-command.test.mjs`: 8 tests pass, including the
+  new drift cases — a copy with a matching version but stale content is
+  reported as `drifted`, and a byte-identical copy is reported as `current`.
+- Live on this box: the installed OpenCode copy carried an older
+  `scripts/update.mjs` at the same version and was reported as drifted, then
+  refreshed to 2.16.1.
+
 ## [2.16.0] - 2026-11-29
 
 ### Added

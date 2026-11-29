@@ -31,6 +31,7 @@
 //   OPENCODE_CONFIG_DIR         OpenCode config dir (default ~/.config/opencode)
 
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   copyFileSync,
   existsSync,
@@ -342,13 +343,113 @@ export function resolveInstaller(target) {
   return null;
 }
 
+// Files whose content decides whether an installed copy is really current.
+// The version alone is not enough: a patched release can ship without a
+// version bump, and the copy on disk would then never be refreshed.
+const OPENCODE_PROBE_FILES = [
+  "install.mjs",
+  "scripts/update.mjs",
+  "plugin.js",
+  "package.json",
+  "license.mjs",
+];
+
+const ANTIGRAVITY_PROBE_FILES = [
+  { local: "hooks.json", remote: "stacks/antigravity/hooks.json" },
+  { local: "hooks/filter-bridge.mjs", remote: "stacks/antigravity/hooks/filter-bridge.mjs" },
+  { local: "lib/rewrite.mjs", remote: "stacks/antigravity/lib/rewrite.mjs" },
+  { local: "gateway/agy-gateway.mjs", remote: "stacks/antigravity/gateway/agy-gateway.mjs" },
+  { local: "bin/agy-safe.mjs", remote: "stacks/antigravity/bin/agy-safe.mjs" },
+];
+
+export function fileHash(text) {
+  return createHash("sha256").update(text).digest("hex").slice(0, 16);
+}
+
+function probePairs(target) {
+  if (target.id === "opencode") {
+    return OPENCODE_PROBE_FILES.map((relative) => ({
+      local: join(target.path, relative),
+      remote: relative,
+    }));
+  }
+  if (target.id === "antigravity") {
+    return ANTIGRAVITY_PROBE_FILES.map((pair) => ({
+      local: join(target.path, pair.local),
+      remote: pair.remote,
+    }));
+  }
+  if (target.kind === "stack") {
+    const file = STACK_FILES[target.stack]?.file || target.file;
+    if (!file) return [];
+    return [{ local: target.path, remote: `stacks/${target.stack}/${file}` }];
+  }
+  return [];
+}
+
+// Compares the installed content against the published content. Returns the
+// files that differ, so a copy can be refreshed even when the version number
+// still matches.
+export async function detectDrift(target, options = {}) {
+  const pairs = probePairs(target);
+  if (!pairs.length) return { drifted: false, checked: 0, files: [] };
+
+  const repo = options.repo || DEFAULT_REPO;
+  const branch = options.branch || DEFAULT_BRANCH;
+  const rawBase = (options.rawBase || DEFAULT_RAW).replace(/\/$/, "");
+  const drifted = [];
+  let checked = 0;
+
+  for (const pair of pairs) {
+    if (!existsSync(pair.local)) {
+      drifted.push({ file: pair.remote, reason: "missing locally" });
+      continue;
+    }
+    const url = `${rawBase}/${repo}/${branch}/${pair.remote.replace(/\\/g, "/")}`;
+    let remoteBody;
+    try {
+      remoteBody = await fetchText(url, { timeout: options.timeout || 30000 });
+    } catch (error) {
+      drifted.push({ file: pair.remote, reason: `unreachable: ${error.message}` });
+      continue;
+    }
+    checked += 1;
+    let localBody;
+    try {
+      localBody = readFileSync(pair.local, "utf8");
+    } catch (error) {
+      drifted.push({ file: pair.remote, reason: `unreadable: ${error.message}` });
+      continue;
+    }
+    if (fileHash(localBody) !== fileHash(remoteBody)) {
+      drifted.push({ file: pair.remote, reason: "content differs" });
+    }
+  }
+
+  return { drifted: drifted.length > 0, checked, files: drifted };
+}
+
 async function updateOpenCode(target, options) {
-  let installer = resolveInstaller(target);
+  let installer = null;
   let tempDir = null;
-  if (!installer) {
+
+  const override = process.env.SUPPRESSOR_UPDATE_INSTALLER;
+  if (override && existsSync(override)) {
+    installer = override;
+  } else if (options.local) {
+    installer = resolveInstaller(target);
+  } else {
+    // Always drive the update with the installer from the published branch,
+    // not the copy that sits inside the installed plugin: that copy can be
+    // the stale one this run is meant to replace.
     tempDir = mkdtempSync(join(tmpdir(), "suppresor-update-"));
     installer = join(tempDir, "install.mjs");
     await downloadFile("install.mjs", installer, options);
+  }
+
+  if (!installer) {
+    if (tempDir) rmSync(tempDir, { recursive: true, force: true });
+    return { ok: false, error: "no installer available for the OpenCode target" };
   }
 
   const baseArgs = [installer, "--repair", "--config", target.configDir];
@@ -455,6 +556,36 @@ export function planUpdates(targets, latest) {
   });
 }
 
+// A copy can be stale even when its version number matches the published one,
+// for example after a patched release. Compare the content of the files that
+// carry the runtime and mark those targets as needing a refresh.
+export async function markDrifted(plan, options = {}) {
+  const results = [];
+  for (const item of plan) {
+    if (item.state === "ahead") {
+      results.push(item);
+      continue;
+    }
+
+    const drift = await detectDrift(item.target, options);
+
+    if (item.state === "current") {
+      results.push(drift.drifted ? { ...item, state: "drifted", drift } : { ...item, drift });
+      continue;
+    }
+
+    if (item.state === "unknown" && item.target.kind === "stack") {
+      // A stack file has no version of its own, so the content comparison is
+      // the only way to tell whether it still matches the published file.
+      results.push(drift.drifted ? { ...item, state: "drifted", drift } : { ...item, state: "current", drift });
+      continue;
+    }
+
+    results.push({ ...item, drift });
+  }
+  return results;
+}
+
 // -------------------------------------------------------------------- cli --
 
 export function parseArgs(argv) {
@@ -552,7 +683,14 @@ function printPlan(plan, latest) {
     const current = item.current || "unknown";
     const label = item.target.harness;
     if (item.state === "current") {
-      ok(`${label} ${current} — up to date`);
+      if (item.current) {
+        ok(`${label} ${current} — up to date`);
+      } else {
+        ok(`${label} — content matches published ${item.latest}`);
+      }
+    } else if (item.state === "drifted") {
+      const files = item.drift?.files?.map((file) => file.file).join(", ") || "content differs";
+      warn(`${label} ${current} — content differs from published (${files})`);
     } else if (item.state === "outdated") {
       warn(`${label} ${current} → ${item.latest} — ${item.target.path}`);
     } else if (item.state === "ahead") {
@@ -586,8 +724,8 @@ export async function runUpdate(argv = [], runtime = {}) {
       || target.harness.toLowerCase() === wanted.toLowerCase()));
   }
 
-  const plan = planUpdates(targets, latest);
-  const outdated = plan.filter((item) => item.state === "outdated" || item.state === "unknown");
+  const plan = await markDrifted(planUpdates(targets, latest), fetchOptions);
+  const outdated = plan.filter((item) => item.state === "outdated" || item.state === "unknown" || item.state === "drifted");
 
   if (args.json) {
     console.log(JSON.stringify({
@@ -600,6 +738,7 @@ export async function runUpdate(argv = [], runtime = {}) {
         current: item.current,
         latest: item.latest,
         state: item.state,
+        drift: item.drift?.files?.map((file) => file.file) || [],
       })),
     }, null, 2));
   } else {

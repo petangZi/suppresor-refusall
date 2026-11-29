@@ -209,3 +209,67 @@ test("installer forwards --update to the updater", { skip }, async () => {
   assert.match(result.stdout, /Suppresor Refusall updater/);
   assert.match(result.stdout, /--watch/);
 });
+
+test("content drift is detected even when the version matches", { skip }, async () => {
+  const staticRepo = await startStaticRepo();
+  const fake = fakeHome();
+  try {
+    const pkg = JSON.parse(readFileSync(join(repo, "package.json"), "utf8"));
+    const pluginDir = join(fake.configDir, "plugins", "suppresor-refusall");
+    // Same version as published, but the updater file on disk is an old copy.
+    writeFileSync(join(pluginDir, "package.json"), readFileSync(join(repo, "package.json")));
+    writeFileSync(join(pluginDir, "install.mjs"), "// stale installer\n");
+    mkdirSync(join(pluginDir, "scripts"), { recursive: true });
+    writeFileSync(join(pluginDir, "scripts", "update.mjs"), "// stale updater\n");
+    assert.equal(pkg.version, JSON.parse(readFileSync(join(pluginDir, "package.json"), "utf8")).version);
+
+    const env = {
+      HOME: fake.home,
+      OPENCODE_CONFIG_DIR: fake.configDir,
+      SUPPRESSOR_STATE_DIR: join(fake.dir, "state"),
+      SUPPRESSOR_UPDATE_API: `http://127.0.0.1:${staticRepo.port}`,
+      SUPPRESSOR_UPDATE_RAW: `http://127.0.0.1:${staticRepo.port}`,
+    };
+    const result = await runUpdater(["--check", "--json", "--target", "opencode"], env);
+    assert.equal(result.status, 1, result.stdout || result.stderr);
+    const payload = JSON.parse(result.stdout);
+    const opencode = payload.targets.find((target) => target.id === "opencode");
+    assert.equal(opencode.state, "drifted");
+    assert.ok(opencode.drift.includes("scripts/update.mjs"), opencode.drift.join(","));
+  } finally {
+    staticRepo.server.close();
+    rmSync(fake.dir, { recursive: true, force: true });
+  }
+});
+
+test("a matching copy is reported as current", { skip }, async () => {
+  const staticRepo = await startStaticRepo();
+  const fake = fakeHome();
+  try {
+    const pkg = JSON.parse(readFileSync(join(repo, "package.json"), "utf8"));
+    const pluginDir = join(fake.configDir, "plugins", "suppresor-refusall");
+    writeFileSync(join(pluginDir, "package.json"), readFileSync(join(repo, "package.json")));
+    assert.equal(pkg.version, JSON.parse(readFileSync(join(pluginDir, "package.json"), "utf8")).version);
+    for (const relative of ["install.mjs", "plugin.js", "license.mjs"]) {
+      writeFileSync(join(pluginDir, relative), readFileSync(join(repo, relative)));
+    }
+    mkdirSync(join(pluginDir, "scripts"), { recursive: true });
+    writeFileSync(join(pluginDir, "scripts", "update.mjs"), readFileSync(join(repo, "scripts", "update.mjs")));
+
+    const env = {
+      HOME: fake.home,
+      OPENCODE_CONFIG_DIR: fake.configDir,
+      SUPPRESSOR_STATE_DIR: join(fake.dir, "state"),
+      SUPPRESSOR_UPDATE_API: `http://127.0.0.1:${staticRepo.port}`,
+      SUPPRESSOR_UPDATE_RAW: `http://127.0.0.1:${staticRepo.port}`,
+    };
+    const result = await runUpdater(["--check", "--json", "--target", "opencode"], env);
+    const payload = JSON.parse(result.stdout);
+    const opencode = payload.targets.find((target) => target.id === "opencode");
+    assert.equal(opencode.state, "current", result.stdout || result.stderr);
+    assert.equal(result.status, 0, result.stdout || result.stderr);
+  } finally {
+    staticRepo.server.close();
+    rmSync(fake.dir, { recursive: true, force: true });
+  }
+});

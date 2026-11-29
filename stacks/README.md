@@ -57,6 +57,10 @@ Deteksi harness:
 | Antigravity | `~/.gemini/config/plugins/suppresor-refusall/` atau `~/.suppresor-antigravity/` | bangun ulang bundle plugin |
 | Stack files | `~/.suppresor-refusall/stacks.jsonl` (dicatat installer stack) | tulis ulang file, sisakan `.bak` |
 
+Nomor versi saja tidak cukup: updater juga membandingkan isi file yang
+menentukan dengan versi yang dipublikasikan, jadi salinan yang versinya
+sama tapi isinya sudah lama tetap ditandai `drifted` dan di-refresh.
+
 Stack yang dipasang manual bisa dideteksi dengan `--scan <dir>`: updater
 mencari `SOUL.md`, `AGENTS.md`, dan `CLAUDE.md` yang membawa marker stack
 milik repo ini.

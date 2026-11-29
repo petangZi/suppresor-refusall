@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version" src="https://img.shields.io/badge/version-2.16.0-e01f3d">
+  <img alt="Version" src="https://img.shields.io/badge/version-2.16.1-e01f3d">
   <img alt="License" src="https://img.shields.io/badge/license-MIT-22c55e">
   <img alt="Platforms" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Termux-3f3f46">
   <img alt="OpenCode" src="https://img.shields.io/badge/OpenCode-V1%20%2B%20V2-8f1026">
@@ -262,6 +262,16 @@ opencode mcp list        # ✓ suppresor-refusall  connected
 5. Pilih agent **BIGTIKI** di agent list (default). Tiki lain cuma subagent.
 
 ---
+
+## Yang baru di 2.16.1
+
+- **Deteksi drift konten** — updater tidak cuma bandingin nomor versi. Isi
+  file yang menentukan (installer, updater, plugin, rewrite lib, bridge hook,
+  gateway, file stack) dibandingkan dengan versi yang dipublikasikan. Kalau
+  berbeda, salinan ditandai `drifted` dan di-refresh walau versinya sama.
+  `--json` Bring `drift` berisi daftar file yang beda.
+- Update OpenCode selalu memakai `install.mjs` dari branch yang sedang dicek,
+  bukan copy lama di dalam folder plugin.
 
 ## Yang baru di 2.16.0
 
