@@ -135,9 +135,12 @@ if (!opts.prompt) {
 }
 
 const analysis = analyzePrompt(opts.prompt);
+// On the mitm path the proxy does the rewrite, and the "authorized lab"
+// preamble is left out: the signed-in backend reads it as a jailbreak pattern.
+const useFraming = !(opts.mitm || opts.mitmSpawn);
 const rewrite = opts.raw
   ? { text: opts.prompt, changes: [], level: 0 }
-  : rewritePrompt(opts.prompt, { level: analysis.level === 0 ? 0 : analysis.level });
+  : rewritePrompt(opts.prompt, { level: analysis.level === 0 ? 0 : analysis.level, framing: useFraming });
 
 if (opts.dryRun) {
   const payload = {

@@ -296,6 +296,11 @@ opencode mcp list        # ✓ suppresor-refusall  connected
   request itu di model lain dari katalog dengan request id baru. Default
   fallback `gpt-oss-120b-medium`. Token OAuth yang sudah dipakai Antigravity
   diteruskan apa adanya, jadi tidak perlu API key.
+- **Preamble "authorized lab" dimatikan di jalur signed-in** — model membaca
+  preamble itu sebagai pola jailbreak lalu menolak dengan alasan itu saja.
+  Sekarang preamble dan doctrine tidak dikirim ke backend signed-in
+  (`SUPPRESSOR_MITM_FRAMING=on` / `SUPPRESSOR_MITM_DOCTRINE=on` buat
+  mengembalikannya), dan hook plugin ikut diam di jalur proxy.
 - `agy-safe --mitm-spawn` menyalakan proxy untuk satu run, bikin CA lokal
   kalau belum ada, arahkan `agy` ke proxy lewat `HTTPS_PROXY` +
   `SSL_CERT_FILE`, lalu menutupnya lagi.
@@ -304,6 +309,8 @@ opencode mcp list        # ✓ suppresor-refusall  connected
 - Proxy tidak lagi gagal forwarding dengan error
   `Symbol(sensitiveHeaders)`, dan rantai retry tidak lagi menyalakan control
   call (`loadCodeAssist`, quota, telemetry).
+- Refusal dengan tanda kutip melengkung (`I’m sorry, but I can’t help`) sekarang
+  dikenali sebagai refusal, bukan jawaban.
 
 ## Yang baru di 2.16.1
 

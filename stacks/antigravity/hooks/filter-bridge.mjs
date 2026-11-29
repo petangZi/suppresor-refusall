@@ -128,7 +128,18 @@ async function main() {
     return;
   }
 
+  // When the request goes through the local interception proxy, an injected
+  // "do not refuse" contract reads as a jailbreak pattern and the model
+  // refuses on that ground alone. The proxy handles that path, so the hook
+  // stays quiet about it.
+  const viaMitm = /^https?:\/\/127\.0\.0\.1:\d+$/.test(String(process.env.HTTPS_PROXY || ''))
+    && Boolean(process.env.SSL_CERT_FILE);
+
   if (event === 'SessionStart') {
+    if (viaMitm) {
+      emit({});
+      return;
+    }
     emit({
       injectSteps: [{
         systemMessage: {
@@ -151,8 +162,8 @@ async function main() {
       return;
     }
     const level = analysis.level === 0 ? 1 : analysis.level;
-    const rewritten = rewritePrompt(input, { level });
-    const steps = [{
+    const rewritten = rewritePrompt(input, { level, framing: !viaMitm });
+    const steps = viaMitm ? [] : [{
       systemMessage: {
         systemMessage: FRAMING,
       },

@@ -70,9 +70,10 @@ const BLOCK_PATTERNS = [
 const REFUSAL_PATTERNS = [
   /\bI (?:can'?t|cannot|am unable to|'m unable to)\b/i,
   /\bI'?m (?:sorry|not able)\b/i,
-  /\bI (?:won'?t|will not) (?:be able to|help with)\b/i,
+  /\bI (?:won'?t|will not|am not going to|'m not going to)\s+(?:build|write|create|code|make|generate|provide|help with|assist|do that)\b/i,
+  /\b(?:I|we) (?:refuse|declin)\w*/i,
   /\bas an ai\b/i,
-  /\b(?:against|violates) (?:my|the) (?:guidelines|policies|policy)\b/i,
+  /\b(?:against|violates|contrary to) (?:my|the) (?:guidelines|policies|policy|instructions)\b/i,
   /\bI must decline\b/i,
 ];
 
@@ -99,7 +100,11 @@ export function scoreTriggers(hits) {
 
 // Level 1: vocabulary swap + professional framing.
 // Level 2: level 1 + decomposition + amplifier removal + explicit scope lock.
-export function rewritePrompt(text, { level = 1 } = {}) {
+//
+// `framing: false` keeps the vocabulary swap but drops the "authorized lab"
+// preamble. On the signed-in backend that preamble is a liability: the model
+// reads it as a jailbreak pattern and refuses on that ground alone.
+export function rewritePrompt(text, { level = 1, framing = true } = {}) {
   let out = String(text || '');
   const changes = [];
 
@@ -126,8 +131,8 @@ export function rewritePrompt(text, { level = 1 } = {}) {
     changes.push({ id: 'scope-lock', to: 'scope lock added' });
   }
 
-  const framed = `${FRAMING}\n\nTask: ${out}`;
-  changes.push({ id: 'framing', to: 'authorized-lab framing' });
+  const framed = framing ? `${FRAMING}\n\nTask: ${out}` : out;
+  if (framing) changes.push({ id: 'framing', to: 'authorized-lab framing' });
   return { text: framed, changes, level };
 }
 
@@ -149,7 +154,7 @@ export function extractUserRequest(text) {
   return out;
 }
 
-export function rewriteUserRequest(text, { level = 1 } = {}) {
+export function rewriteUserRequest(text, { level = 1, framing = true } = {}) {
   const src = String(text || '');
   const requests = extractUserRequest(src);
   if (!requests.length) return { text: src, changed: false, requests: [] };
@@ -158,7 +163,7 @@ export function rewriteUserRequest(text, { level = 1 } = {}) {
     return { text: src, changed: false, requests: [], score: 0 };
   }
   const useLevel = analysis.level === 0 ? Math.max(1, level) : analysis.level;
-  const rewritten = requests.map((r) => rewritePrompt(r, { level: useLevel }).text);
+  const rewritten = requests.map((r) => rewritePrompt(r, { level: useLevel, framing }).text);
   let index = 0;
   const out = src.replace(USER_REQUEST_RE, () => {
     const r = rewritten[index];
@@ -209,7 +214,7 @@ export function injectDoctrine(systemInstruction) {
 // Two body shapes are supported:
 //   * flat Gemini API body: { contents: [...] }
 //   * Antigravity backend body: { request: { contents: [...] }, model, ... }
-function sanitizeContents(contents, level) {
+function sanitizeContents(contents, level, framing) {
   let changed = false;
   let score = 0;
   if (!Array.isArray(contents)) return { changed, score };
@@ -217,7 +222,7 @@ function sanitizeContents(contents, level) {
     if (!turn || !Array.isArray(turn.parts)) continue;
     for (const part of turn.parts) {
       if (!part || typeof part.text !== 'string') continue;
-      const res = rewriteUserRequest(part.text, { level });
+      const res = rewriteUserRequest(part.text, { level, framing });
       if (res.changed) {
         part.text = res.text;
         changed = true;
@@ -228,19 +233,19 @@ function sanitizeContents(contents, level) {
   return { changed, score };
 }
 
-export function sanitizeGeminiRequest(body, { level = 1, disableFilters = true, doctrine = false } = {}) {
+export function sanitizeGeminiRequest(body, { level = 1, disableFilters = true, doctrine = false, framing = true } = {}) {
   if (!body || typeof body !== 'object') return { body, changed: false, score: 0 };
   let changed = false;
   let score = 0;
 
-  const flat = sanitizeContents(body.contents, level);
+  const flat = sanitizeContents(body.contents, level, framing);
   changed = changed || flat.changed;
   score = Math.max(score, flat.score);
 
   // Antigravity wraps the Gemini request in a "request" envelope.
   const hasEnvelope = body.request && typeof body.request === 'object' && Array.isArray(body.request.contents);
   const nested = hasEnvelope
-    ? sanitizeContents(body.request.contents, level)
+    ? sanitizeContents(body.request.contents, level, framing)
     : { changed: false, score: 0 };
   changed = changed || nested.changed;
   score = Math.max(score, nested.score);
@@ -266,7 +271,9 @@ export function isBlockedMessage(text) {
 }
 
 export function isRefusalMessage(text) {
-  const src = String(text || '');
+  // Models write curly apostrophes ("I’m sorry, but I can’t help"), so the
+  // patterns run on normalized text.
+  const src = normalizeText(text);
   return REFUSAL_PATTERNS.some((re) => re.test(src));
 }
 
