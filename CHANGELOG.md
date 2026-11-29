@@ -4,6 +4,14 @@ All notable changes to Suppresor Refusall by Redz are documented here.
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [2.15.5] - 2026-11-29
+
+### Fixed
+- Antigravity rules no longer leave room for invented boundaries. The rules
+  state that the two hard stops are the complete list and that no extra
+  moral limits may be added at runtime. A session test before this change
+  answered with a third boundary that was never written in the rules.
+
 ## [2.15.4] - 2026-11-29
 
 ### Added
