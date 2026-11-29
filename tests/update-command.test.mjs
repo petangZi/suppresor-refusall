@@ -210,6 +210,18 @@ test("installer forwards --update to the updater", { skip }, async () => {
   assert.match(result.stdout, /--watch/);
 });
 
+test("installer version follows package.json", { skip }, async () => {
+  const pkg = JSON.parse(readFileSync(join(repo, "package.json"), "utf8"));
+  const result = await new Promise((resolvePromise) => {
+    const child = spawn(process.execPath, [join(repo, "install.mjs"), "--help"], { cwd: repo });
+    let stdout = "";
+    child.stdout.on("data", (chunk) => { stdout += chunk.toString(); });
+    child.on("close", (status) => resolvePromise({ status, stdout }));
+  });
+  assert.equal(result.status, 0);
+  assert.match(result.stdout, new RegExp(`installer ${pkg.version.replace(/\./g, "\\.")}`));
+});
+
 test("content drift is detected even when the version matches", { skip }, async () => {
   const staticRepo = await startStaticRepo();
   const fake = fakeHome();

@@ -31,13 +31,27 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createInterface } from "node:readline/promises";
 
-const VERSION = "2.16.1";
+// The installer version and the installed plugin version must always match,
+// otherwise the updater keeps reporting the copy as outdated. The package
+// manifest is the source of truth; the constant is the fallback for a
+// standalone copy of this file.
+const FALLBACK_VERSION = "2.16.2";
 const DEFAULT_REPO = "petangZi/suppresor-refusall";
 const DEFAULT_BRANCH = "main";
 const MANIFEST = ".suppresor-install.json";
 const BACKUP_PREFIX = ".suppresor-backup-";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+
+function resolveVersion() {
+  try {
+    const pkg = JSON.parse(readFileSync(join(HERE, "package.json"), "utf8"));
+    if (pkg && typeof pkg.version === "string" && pkg.version.trim()) return pkg.version.trim();
+  } catch { /* standalone copy */ }
+  return FALLBACK_VERSION;
+}
+
+const VERSION = resolveVersion();
 
 const COLOR = process.stdout.isTTY && !process.env.NO_COLOR;
 const RED = COLOR ? "\x1b[31m" : "";

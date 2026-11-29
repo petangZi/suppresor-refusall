@@ -29,6 +29,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `lib/rewrite.mjs` so the response classification is testable.
 
 ### Fixed
+- The installer version follows `package.json` instead of a hardcoded constant.
+  The constant was stuck at 2.16.1 while the package moved to 2.16.2, so the
+  updater kept reporting the OpenCode copy as outdated right after updating it.
 - The interception proxy no longer fails every forwarded request with
   `Key Symbol(sensitiveHeaders) … cannot be converted to a ByteString` — the
   symbol-keyed header entries Node's HTTP/2 compat layer adds are dropped
@@ -55,6 +58,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - `node --test tests/antigravity-filter-bridge.test.mjs`: 16 tests pass
   (installer block for both routes, SSE failure classification, no-key
   surface, framing switch, curly-quoted refusal).
+- `node --test tests/update-command.test.mjs`: 9 tests pass, including the new
+  "installer version follows package.json" case.
 - Live on this box, signed-in backend, no API key: `agy -p "<triggering
   prompt>"` returns the Gemini block notice; the same prompt through the
   proxy is answered in full — the proxy log shows
