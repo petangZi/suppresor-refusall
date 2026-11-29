@@ -219,6 +219,27 @@ node admin/keytool.mjs verify SRK1.eyJ2Ijox...
 Publish only the public key (already embedded in `license-key.mjs`). Rotating the
 keypair means editing `PUBLIC_KEY_PEM` in `license-key.mjs` and reissuing keys.
 
+TTK keys live in Firestore at `accessKeys/{key}` and are read directly by the
+plugin. If that document is missing, the key cannot be validated and the
+runtime gate blocks it. Create or repair the document with:
+
+```bash
+# dry run — prints the document, writes nothing
+node admin/mint-ttk.mjs --key TTK-XXXX-XXXX-XXXX --plan yearly --tier pro
+
+# write it (service account needs roles/datastore.user or Owner)
+GOOGLE_APPLICATION_CREDENTIALS=/path/sa.json \
+  node admin/mint-ttk.mjs --key TTK-XXXX-XXXX-XXXX --plan yearly --tier pro --apply
+
+# write it and store the key on this machine too
+GOOGLE_APPLICATION_CREDENTIALS=/path/sa.json \
+  node admin/mint-ttk.mjs --key TTK-XXXX-XXXX-XXXX --plan yearly --tier pro --apply --write-local
+```
+
+The script prints the document, writes it through the service account path, then
+re-reads it with the public API key to prove the plugin can validate the key.
+Use `--generate` to mint a random key instead of supplying one.
+
 ### Firestore (optional)
 
 `firestore.rules` is the boundary for the optional server ledger: keys are

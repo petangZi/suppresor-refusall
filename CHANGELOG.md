@@ -4,6 +4,18 @@ All notable changes to Suppresor Refusall by Redz are documented here.
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [2.15.6] - 2026-11-29
+
+### Added
+- `admin/mint-ttk.mjs`: creates or repairs the Firestore `accessKeys/{key}`
+  document for a TTK key. The live database answered 404 for every key id, so
+  stored keys could not be validated and the runtime gate blocked them.
+  Dry run by default, `--apply` writes through the service account path,
+  `--write-local` also stores the key in `<config>/.suppresor-key`, and
+  `--generate` mints a random key. After writing it re-reads the document with
+  the public API key to prove the plugin can validate it.
+- `npm run keys:mint` script alias.
+
 ## [2.15.5] - 2026-11-29
 
 ### Fixed

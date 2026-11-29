@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version" src="https://img.shields.io/badge/version-2.15.5-e01f3d">
+  <img alt="Version" src="https://img.shields.io/badge/version-2.15.6-e01f3d">
   <img alt="License" src="https://img.shields.io/badge/license-MIT-22c55e">
   <img alt="Platforms" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Termux-3f3f46">
   <img alt="OpenCode" src="https://img.shields.io/badge/OpenCode-V1%20%2B%20V2-8f1026">
@@ -211,6 +211,14 @@ opencode mcp list        # ✓ suppresor-refusall  connected
 5. Pilih agent **BIGTIKI** di agent list (default). Tiki lain cuma subagent.
 
 ---
+
+## Yang baru di 2.15.6
+
+- **`admin/mint-ttk.mjs`** — bikin/perbaiki dokumen `accessKeys/{key}` di
+  Firestore buat key TTK. Semua key balas 404 sekarang, jadi key yang tersimpan
+  gak bisa divalidasi dan runtime gate nge-block. Dry run default, `--apply`
+  nulis via service account, `--write-local` sekalian nyimpen key ke
+  `~/.config/opencode/.suppresor-key`.
 
 ## Yang baru di 2.15.5
 
