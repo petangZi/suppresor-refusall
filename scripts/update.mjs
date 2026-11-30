@@ -317,6 +317,8 @@ const ANTIGRAVITY_STACK_FILES = [
   "stacks/antigravity/hooks.json",
   "stacks/antigravity/hooks/filter-bridge.mjs",
   "stacks/antigravity/lib/rewrite.mjs",
+  "stacks/antigravity/lib/mitm-request.mjs",
+  "stacks/antigravity/tools/check-bundle-imports.mjs",
   "stacks/antigravity/bin/agy-safe.mjs",
   "stacks/antigravity/gateway/agy-gateway.mjs",
   "stacks/antigravity/gateway/bridge-proxy.mjs",
@@ -359,6 +361,7 @@ const ANTIGRAVITY_PROBE_FILES = [
   { local: "hooks.json", remote: "stacks/antigravity/hooks.json" },
   { local: "hooks/filter-bridge.mjs", remote: "stacks/antigravity/hooks/filter-bridge.mjs" },
   { local: "lib/rewrite.mjs", remote: "stacks/antigravity/lib/rewrite.mjs" },
+  { local: "lib/mitm-request.mjs", remote: "stacks/antigravity/lib/mitm-request.mjs" },
   { local: "gateway/agy-gateway.mjs", remote: "stacks/antigravity/gateway/agy-gateway.mjs" },
   { local: "bin/agy-safe.mjs", remote: "stacks/antigravity/bin/agy-safe.mjs" },
 ];

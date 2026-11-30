@@ -4,6 +4,16 @@ All notable changes to Suppresor Refusall by Redz are documented here.
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [2.16.4] - 2026-11-30
+
+### Fixed
+- The Antigravity bundle ships `lib/mitm-request.mjs` again. The file was
+  missing from the copy list, so the installed proxy failed on its first
+  import after the 2.16.3 install.
+- The installer now verifies that every relative import in the bundle resolves
+  inside the bundle (`stacks/antigravity/tools/check-bundle-imports.mjs`) and
+  refuses to activate a bundle with a missing file.
+
 ## [2.16.3] - 2026-11-30
 
 ### Added

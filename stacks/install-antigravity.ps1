@@ -99,10 +99,13 @@ $Rules = Join-Path $StackDir 'antigravity\rules\AGENTS.md'
 $Skill = Join-Path $StackDir 'antigravity\skills\bigtiki\SKILL.md'
 $Logo = Join-Path $StackDir 'antigravity\assets\logo.svg'
 $BridgeLib = Join-Path $StackDir 'antigravity\lib\rewrite.mjs'
+$BridgeRequestLib = Join-Path $StackDir 'antigravity\lib\mitm-request.mjs'
 $BridgeHook = Join-Path $StackDir 'antigravity\hooks\filter-bridge.mjs'
 $BridgeHooksJson = Join-Path $StackDir 'antigravity\hooks.json'
 $BridgeBin = Join-Path $StackDir 'antigravity\bin\agy-safe.mjs'
 $BridgeGatewayDir = Join-Path $StackDir 'antigravity\gateway'
+$BundleCheck = Join-Path $StackDir 'antigravity\tools\check-bundle-imports.mjs'
+if (-not (Test-Path $BundleCheck)) { Write-Host "[antigravity] error: missing $BundleCheck"; exit 1 }
 
 if ($Uninstall) {
   if (Get-Command agy -ErrorAction SilentlyContinue) {
@@ -354,15 +357,22 @@ Copy-Item $Skill (Join-Path $Stage 'skills\bigtiki\SKILL.md') -Force
 Copy-Item (Join-Path $Src 'agent-tiki.md') (Join-Path $Stage 'skills\bigtiki\references\agent-tiki.md') -Force
 Copy-Item $Logo (Join-Path $Stage 'assets\logo.svg') -Force
 
-# Filter bridge: rewrite library, lifecycle hook, hook manifest, CLI wrapper,
-# and the two gateways. hooks.json must sit at the plugin root.
+# Filter bridge: rewrite library, request builder, lifecycle hook, hook
+# manifest, CLI wrapper, and the two gateways. hooks.json must sit at the
+# plugin root.
 Copy-Item $BridgeLib (Join-Path $Stage 'lib\rewrite.mjs') -Force
+Copy-Item $BridgeRequestLib (Join-Path $Stage 'lib\mitm-request.mjs') -Force
 Copy-Item $BridgeHook (Join-Path $Stage 'hooks\filter-bridge.mjs') -Force
 Copy-Item $BridgeHooksJson (Join-Path $Stage 'hooks.json') -Force
 Copy-Item $BridgeBin (Join-Path $Stage 'bin\agy-safe.mjs') -Force
 Get-ChildItem (Join-Path $BridgeGatewayDir '*.mjs') | ForEach-Object {
   Copy-Item $_.FullName (Join-Path $Stage ('gateway\' + $_.Name)) -Force
 }
+
+# Every relative import in the bundle must resolve inside the bundle. A file
+# left out of the copy list would only fail at runtime, on the user's machine.
+& node $BundleCheck $Stage
+if ($LASTEXITCODE -ne 0) { Write-Host '[antigravity] error: bundle import check failed'; exit 1 }
 
 if (Get-Command agy -ErrorAction SilentlyContinue) {
   & agy plugin validate $Stage --strict

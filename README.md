@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version" src="https://img.shields.io/badge/version-2.16.3-e01f3d">
+  <img alt="Version" src="https://img.shields.io/badge/version-2.16.4-e01f3d">
   <img alt="License" src="https://img.shields.io/badge/license-MIT-22c55e">
   <img alt="Platforms" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Termux-3f3f46">
   <img alt="OpenCode" src="https://img.shields.io/badge/OpenCode-V1%20%2B%20V2-8f1026">
@@ -289,6 +289,14 @@ opencode mcp list        # ✓ suppresor-refusall  connected
 5. Pilih agent **BIGTIKI** di agent list (default). Tiki lain cuma subagent.
 
 ---
+
+## Yang baru di 2.16.4
+
+- Bundle Antigravity sekarang menyertakan `lib/mitm-request.mjs` lagi. File itu
+  kelewat dari daftar copy di 2.16.3, jadi proxy yang terinstall gagal di
+  import pertama.
+- Installer cek semua import relatif di bundle (`check-bundle-imports.mjs`) dan
+  refusing aktivasi bundle yang ada file hilang.
 
 ## Yang baru di 2.16.3
 

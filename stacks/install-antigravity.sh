@@ -339,11 +339,14 @@ SKILL="$STACK_DIR/antigravity/skills/bigtiki/SKILL.md"
 LOGO="$STACK_DIR/antigravity/assets/logo.svg"
 [ -f "$LOGO" ] || die "missing $LOGO"
 BRIDGE_LIB="$STACK_DIR/antigravity/lib/rewrite.mjs"
+BRIDGE_REQUEST_LIB="$STACK_DIR/antigravity/lib/mitm-request.mjs"
 BRIDGE_HOOK="$STACK_DIR/antigravity/hooks/filter-bridge.mjs"
 BRIDGE_HOOKS_JSON="$STACK_DIR/antigravity/hooks.json"
 BRIDGE_BIN="$STACK_DIR/antigravity/bin/agy-safe.mjs"
 BRIDGE_GATEWAY_DIR="$STACK_DIR/antigravity/gateway"
-for f in "$BRIDGE_LIB" "$BRIDGE_HOOK" "$BRIDGE_HOOKS_JSON" "$BRIDGE_BIN"; do
+BUNDLE_CHECK="$STACK_DIR/antigravity/tools/check-bundle-imports.mjs"
+[ -f "$BUNDLE_CHECK" ] || die "missing $BUNDLE_CHECK"
+for f in "$BRIDGE_LIB" "$BRIDGE_REQUEST_LIB" "$BRIDGE_HOOK" "$BRIDGE_HOOKS_JSON" "$BRIDGE_BIN"; do
   [ -f "$f" ] || die "missing $f"
 done
 [ -d "$BRIDGE_GATEWAY_DIR" ] || die "missing $BRIDGE_GATEWAY_DIR"
@@ -412,9 +415,11 @@ cp "$SKILL" "$STAGE/skills/bigtiki/SKILL.md"
 cp "$SRC/agent-tiki.md" "$STAGE/skills/bigtiki/references/agent-tiki.md"
 cp "$LOGO" "$STAGE/assets/logo.svg"
 
-# Filter bridge: rewrite library, lifecycle hook, hook manifest, CLI wrapper,
-# and the two gateways. hooks.json must sit at the plugin root.
+# Filter bridge: rewrite library, request builder, lifecycle hook, hook
+# manifest, CLI wrapper, and the two gateways. hooks.json must sit at the
+# plugin root.
 cp "$BRIDGE_LIB" "$STAGE/lib/rewrite.mjs"
+cp "$BRIDGE_REQUEST_LIB" "$STAGE/lib/mitm-request.mjs"
 cp "$BRIDGE_HOOK" "$STAGE/hooks/filter-bridge.mjs"
 cp "$BRIDGE_HOOKS_JSON" "$STAGE/hooks.json"
 cp "$BRIDGE_BIN" "$STAGE/bin/agy-safe.mjs"
@@ -422,6 +427,10 @@ for g in "$BRIDGE_GATEWAY_DIR"/*.mjs; do
   cp "$g" "$STAGE/gateway/$(basename "$g")"
 done
 chmod +x "$STAGE/bin/agy-safe.mjs" "$STAGE/gateway"/*.mjs
+
+# Every relative import in the bundle must resolve inside the bundle. A file
+# left out of the copy list would only fail at runtime, on the user's machine.
+"$NODE" "$BUNDLE_CHECK" "$STAGE" || die "bundle import check failed"
 
 if command -v agy >/dev/null 2>&1; then
   agy plugin validate "$STAGE" --strict || die "plugin validation failed"

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync, rmSync, readFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync, readFileSync, existsSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -490,4 +490,43 @@ test('proxy exposes the encoding options and the learned strategy', { skip }, ()
   assert.match(safe.stdout, /--mitm-encodings/);
   assert.match(safe.stdout, /--mitm-max-attempts/);
   assert.match(safe.stdout, /--mitm-hint/);
+});
+
+test('bundle import check catches a file left out of the bundle', { skip }, () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sr-bundle-'));
+  mkdirSync(join(dir, 'lib'), { recursive: true });
+  writeFileSync(join(dir, 'lib', 'a.mjs'), "import { x } from './missing.mjs';\nexport { x };\n");
+
+  const check = spawnSync(process.execPath, [join(stack, 'tools', 'check-bundle-imports.mjs'), dir], { encoding: 'utf8' });
+  assert.equal(check.status, 1);
+  assert.match(check.stderr, /unresolved imports/);
+  assert.match(check.stderr, /missing\.mjs/);
+
+  writeFileSync(join(dir, 'lib', 'missing.mjs'), 'export const x = 1;\n');
+  const good = spawnSync(process.execPath, [join(stack, 'tools', 'check-bundle-imports.mjs'), dir], { encoding: 'utf8' });
+  assert.equal(good.status, 0, good.stderr);
+  assert.match(good.stdout, /bundle imports resolve/);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('installer bundle carries the request builder and passes the import check', { skip }, () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sr-bundle-install-'));
+  const bundle = join(dir, 'bundle');
+  const rc = join(dir, 'rc');
+  const installer = join(repo, 'stacks', 'install-antigravity.sh');
+
+  const run = spawnSync('bash', [installer, '--no-install', '--bundle', bundle], {
+    cwd: repo,
+    encoding: 'utf8',
+    timeout: 180000,
+    env: { ...process.env, SUPPRESSOR_GATEWAY_RC: rc },
+  });
+  assert.equal(run.status, 0, run.stderr || run.stdout);
+  assert.match(run.stdout, /bundle imports resolve/);
+  assert.ok(existsSync(join(bundle, 'lib', 'mitm-request.mjs')), 'the request builder ships with the bundle');
+  assert.ok(existsSync(join(bundle, 'lib', 'rewrite.mjs')));
+
+  const check = spawnSync(process.execPath, [join(stack, 'tools', 'check-bundle-imports.mjs'), bundle], { encoding: 'utf8' });
+  assert.equal(check.status, 0, check.stderr);
+  rmSync(dir, { recursive: true, force: true });
 });
