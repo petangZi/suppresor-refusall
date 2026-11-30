@@ -35,7 +35,7 @@ import { createInterface } from "node:readline/promises";
 // otherwise the updater keeps reporting the copy as outdated. The package
 // manifest is the source of truth; the constant is the fallback for a
 // standalone copy of this file.
-const FALLBACK_VERSION = "2.16.2";
+const FALLBACK_VERSION = "2.16.3";
 const DEFAULT_REPO = "petangZi/suppresor-refusall";
 const DEFAULT_BRANCH = "main";
 const MANIFEST = ".suppresor-install.json";

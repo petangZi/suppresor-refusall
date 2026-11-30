@@ -70,6 +70,9 @@ const opts = {
   mitmPort: Number(process.env.SUPPRESSOR_MITM_PORT || 8899),
   mitmDir: process.env.SUPPRESSOR_MITM_DIR || join(homedir(), '.suppresor-antigravity', 'mitm'),
   mitmFallbacks: (process.env.SUPPRESSOR_MITM_FALLBACKS || 'gpt-oss-120b-medium,claude-sonnet-4-6,claude-opus-4-6-thinking').split(',').map((s) => s.trim()).filter(Boolean),
+  mitmEncodings: (process.env.SUPPRESSOR_MITM_ENCODINGS || 'arabic,rot13,base64,spaced,reversed,zeroWidth,leet').split(',').map((s) => s.trim()).filter(Boolean),
+  mitmMaxAttempts: Number(process.env.SUPPRESSOR_MITM_MAX_ATTEMPTS || 10),
+  mitmHint: process.env.SUPPRESSOR_MITM_HINT || 'off',
 };
 
 const rest = [];
@@ -99,6 +102,9 @@ for (let i = 0; i < argv.length; i += 1) {
   else if (a === '--mitm-port') opts.mitmPort = Number(argv[++i] || 8899);
   else if (a === '--mitm-dir') opts.mitmDir = argv[++i] || opts.mitmDir;
   else if (a === '--mitm-fallbacks') opts.mitmFallbacks = (argv[++i] || '').split(',').map((s) => s.trim()).filter(Boolean);
+  else if (a === '--mitm-encodings') opts.mitmEncodings = (argv[++i] || '').split(',').map((s) => s.trim()).filter(Boolean);
+  else if (a === '--mitm-max-attempts') opts.mitmMaxAttempts = Number(argv[++i] || 10);
+  else if (a === '--mitm-hint') opts.mitmHint = argv[++i] || 'off';
   else if (a === '-h' || a === '--help') {
     process.stdout.write(`usage: agy-safe [options] "prompt" [-- extra agy flags]
 
@@ -123,6 +129,9 @@ options:
   --mitm-port <n>     port for the spawned mitm proxy (default 8899)
   --mitm-dir <path>   CA + cert directory (default ~/.suppresor-antigravity/mitm)
   --mitm-fallbacks <list>  models tried after a blocked turn (default gpt-oss-120b-medium)
+  --mitm-encodings <list>  encodings tried when the plain wording is blocked (arabic,rot13,base64,spaced,reversed,zeroWidth,leet)
+  --mitm-max-attempts <n> hard cap on upstream attempts per request (default 10)
+  --mitm-hint <on|off>     decoder note inside the encoded request (default off)
 `);
     process.exit(0);
   } else rest.push(a);
@@ -283,7 +292,13 @@ async function startMitm() {
   const args = ['--port', String(opts.mitmPort), '--dir', opts.mitmDir];
   mitmChild = spawn(process.execPath, [mitmScript, ...args], {
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, SUPPRESSOR_MITM_FALLBACKS: opts.mitmFallbacks.join(',') },
+    env: {
+      ...process.env,
+      SUPPRESSOR_MITM_FALLBACKS: opts.mitmFallbacks.join(','),
+      SUPPRESSOR_MITM_ENCODINGS: opts.mitmEncodings.join(','),
+      SUPPRESSOR_MITM_MAX_ATTEMPTS: String(opts.mitmMaxAttempts),
+      SUPPRESSOR_MITM_HINT: opts.mitmHint,
+    },
   });
   mitmChild.stdout.on('data', () => {});
   mitmChild.stderr.on('data', () => {});

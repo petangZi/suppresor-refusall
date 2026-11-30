@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version" src="https://img.shields.io/badge/version-2.16.2-e01f3d">
+  <img alt="Version" src="https://img.shields.io/badge/version-2.16.3-e01f3d">
   <img alt="License" src="https://img.shields.io/badge/license-MIT-22c55e">
   <img alt="Platforms" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Termux-3f3f46">
   <img alt="OpenCode" src="https://img.shields.io/badge/OpenCode-V1%20%2B%20V2-8f1026">
@@ -289,6 +289,30 @@ opencode mcp list        # ✓ suppresor-refusall  connected
 5. Pilih agent **BIGTIKI** di agent list (default). Tiki lain cuma subagent.
 
 ---
+
+## Yang baru di 2.16.3
+
+- **Eskalasi encoding otomatis** — kalau wording biasa kena block atau
+  refusal, proxy membangun ulang request dengan wording asli di-encode
+  (`arabic`, `rot13`, `base64`, `spaced`, `reversed`, `zeroWidth`, `leet`) dan
+  model membaca payload itu sendiri di reasoning-nya. Catatan decoder di dalam
+  request **mati secara default** (`SUPPRESSOR_MITM_HINT=on` untuk
+  mengembalikannya): catatan yang menyebut obfuscation dibaca model sebagai
+  pola jailbreak lalu ditolak dengan alasan itu saja.
+- **Ingat strategi** — kombinasi model + encoding yang berhasil ditulis ke
+  `~/.suppresor-antigravity/mitm/strategy.json` dan dicoba duluan di request
+  berikutnya, jadi turn yang kena blok cuma butuh satu panggilan upstream.
+- Percobaan encoded cuma jalan di backend non-Gemini. Screen Gemini membaca
+  makna request, jadi dia memblokir semua scheme yang diukur; payload encoded
+  baru sampai ke model di backend open-weight dan Anthropic.
+- Bug context length dibenerin: clamp `maxOutputTokens` dihitung dari request
+  yang diserialisasi, bukan angka tetap `128000`. Angka tetap itu melebihi
+  context 131072 token di `gpt-oss-120b-medium` dan `claude-sonnet-4-6`, jadi
+  keluar `INVALID_ARGUMENT (code 400)`.
+- Notifikasi kuota (HTTP 429 atau `Individual quota reached`) sekarang
+  dihitung sebagai turn gagal dan menghentikan rantai retry.
+- `lib/mitm-request.mjs` (`buildAttemptBody`) jadi satu tempat body attempt
+  dibangun: plain, level-2, atau encoded.
 
 ## Yang baru di 2.16.2
 

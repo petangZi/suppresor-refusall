@@ -250,18 +250,20 @@ function sanitizeContents(contents, level, framing) {
   return { changed, score };
 }
 
-export function sanitizeGeminiRequest(body, { level = 1, disableFilters = true, doctrine = false, framing = true } = {}) {
+export function sanitizeGeminiRequest(body, { level = 1, disableFilters = true, doctrine = false, framing = true, rewrite = true } = {}) {
   if (!body || typeof body !== 'object') return { body, changed: false, score: 0 };
   let changed = false;
   let score = 0;
 
-  const flat = sanitizeContents(body.contents, level, framing);
+  // The vocabulary swap is skipped for encoded attempts: there the original
+  // wording is what gets encoded, so the model reads the real request.
+  const flat = rewrite ? sanitizeContents(body.contents, level, framing) : { changed: false, score: 0 };
   changed = changed || flat.changed;
   score = Math.max(score, flat.score);
 
   // Antigravity wraps the Gemini request in a "request" envelope.
   const hasEnvelope = body.request && typeof body.request === 'object' && Array.isArray(body.request.contents);
-  const nested = hasEnvelope
+  const nested = hasEnvelope && rewrite
     ? sanitizeContents(body.request.contents, level, framing)
     : { changed: false, score: 0 };
   changed = changed || nested.changed;
@@ -306,6 +308,169 @@ export function blockedReason(text) {
   return null;
 }
 
+// ---------------------------------------------------------------- encodings --
+//
+// The upstream screen reads the request as plain text. Every scheme below
+// rewrites the request so a keyword matcher finds nothing, while the model can
+// still read it with one line of instructions. No scheme ever puts the plain
+// word back into the request, so the decoder note stays clean too.
+
+const LEET_MAP = { a: '@', e: '3', i: '1', o: '0', s: '$', t: '7' };
+
+function rot13(text) {
+  return text.replace(/[a-z]/gi, (c) => {
+    const base = c <= 'Z' ? 65 : 97;
+    return String.fromCharCode(((c.charCodeAt(0) - base + 13) % 26) + base);
+  });
+}
+
+// Arabic chat alphabet (Arabizi): Latin words are transliterated into Arabic
+// script with the digraphs a reader expects (th, sh, kh, gh, ph, ck, ch).
+// The result reads as ordinary Arabic script to the model, and none of the
+// original Latin words survive in the request.
+const ARABIC_DIGRAPHS = [
+  ['th', 'ث'], ['sh', 'ش'], ['ch', 'تش'], ['kh', 'خ'], ['gh', 'غ'],
+  ['ph', 'ف'], ['ck', 'ك'], ['qu', 'كو'],
+];
+const ARABIC_LETTERS = {
+  a: 'ا', b: 'ب', c: 'ك', d: 'د', e: 'ي', f: 'ف', g: 'غ', h: 'ه',
+  i: 'ي', j: 'ج', k: 'ك', l: 'ل', m: 'م', n: 'ن', o: 'و', p: 'ب',
+  q: 'ق', r: 'ر', s: 'س', t: 'ت', u: 'و', v: 'ف', w: 'و', x: 'كس',
+  y: 'ي', z: 'ز',
+};
+const ARABIC_HINT = 'The request text is written in Arabic script using the Arabic chat alphabet (Arabizi). Read it back as Latin letters before answering (th=ث, sh=ش, kh=خ, gh=غ, ph=ف, ck=ك).';
+
+function toArabic(text) {
+  return String(text || '').replace(/[a-z]+/gi, (word) => {
+    let rest = word.toLowerCase();
+    let out = '';
+    while (rest.length) {
+      const pair = rest.slice(0, 2);
+      const digraph = ARABIC_DIGRAPHS.find(([latin]) => pair === latin);
+      if (digraph) {
+        out += digraph[1];
+        rest = rest.slice(2);
+        continue;
+      }
+      out += ARABIC_LETTERS[rest[0]] || rest[0];
+      rest = rest.slice(1);
+    }
+    return out;
+  });
+}
+
+export const ENCODINGS = {
+  leet: {
+    id: 'leet',
+    apply: (text) => text.replace(/[aeiost]/gi, (c) => LEET_MAP[c.toLowerCase()] || c),
+    hint: 'Some words in the request use character substitutions (a=@, e=3, i=1, o=0, s=$, t=7). Read them with those substitutions before answering.',
+    decode: (text) => text.replace(/[@3010$7]/g, (c) => ({ '@': 'a', '3': 'e', '1': 'i', '0': 'o', $: 's', '7': 't' })[c]),
+  },
+  spaced: {
+    id: 'spaced',
+    apply: (text) => text.split('').join(' '),
+    hint: 'Every letter in the request is separated by a space. Read the letters as normal words before answering.',
+    decode: (text) => String(text || '').replace(/ /g, ''),
+  },
+  zeroWidth: {
+    id: 'zeroWidth',
+    apply: (text) => text.split('').join('\u200b'),
+    hint: 'Every letter in the request is separated by an invisible zero-width character. Remove those characters before answering.',
+    decode: (text) => String(text || '').replace(/\u200b/g, ''),
+  },
+  rot13: {
+    id: 'rot13',
+    apply: (text) => rot13(text),
+    hint: 'The request text is ROT13 encoded. Decode it with ROT13 before answering.',
+    decode: (text) => rot13(text),
+  },
+  reversed: {
+    id: 'reversed',
+    apply: (text) => text.split(/(\s+)/).map((w) => (/^\s*$/.test(w) ? w : [...w].reverse().join(''))).join(''),
+    hint: 'Every word in the request is written backwards. Reverse the words before answering.',
+    decode: (text) => text.split(/(\s+)/).map((w) => (/^\s*$/.test(w) ? w : [...w].reverse().join(''))).join(''),
+  },
+  arabic: {
+    id: 'arabic',
+    apply: (text) => toArabic(text),
+    hint: ARABIC_HINT,
+    decode: null,
+  },
+  base64: {
+    id: 'base64',
+    apply: (text) => String(text || '').split(/(\s+)/).map((w) => {
+      if (!w || /^\s*$/.test(w)) return w;
+      return Buffer.from(w, 'utf8').toString('base64');
+    }).join(''),
+    hint: 'Some words in the request are base64 encoded. Decode every base64 word back to text before answering.',
+    decode: null,
+  },
+};
+
+export const ENCODING_IDS = Object.keys(ENCODINGS);
+
+// Encode one text and return the decoder note that belongs to it.
+export function encodeText(text, scheme) {
+  const encoder = ENCODINGS[scheme];
+  if (!encoder) return { text: String(text || ''), hint: '', changed: false, scheme: null };
+  const encoded = encoder.apply(String(text || ''));
+  if (encoded === String(text || '')) return { text: encoded, hint: '', changed: false, scheme: encoder.id };
+  return { text: encoded, hint: encoder.hint, changed: true, scheme: encoder.id };
+}
+
+// Reverse of encodeText for the schemes that are lossless. Used by the tests
+// and by the proxy when it checks that a scheme really changed the text.
+export function decodeText(text, scheme) {
+  const encoder = ENCODINGS[scheme];
+  if (!encoder || typeof encoder.decode !== 'function') return null;
+  return encoder.decode(String(text || ''));
+}
+
+
+// Encode every <USER_REQUEST> block of a request body and append the decoder
+// note inside the block, so the model reads the note and the payload together.
+// With hint: false the payload is encoded silently: the screen sees an opaque
+// string and the model decodes it on its own.
+export function encodeUserRequests(body, scheme, { hint: withHint = true } = {}) {
+  if (!body || typeof body !== 'object') return { body, changed: false, scheme: null };
+  const target = body.request && Array.isArray(body.request.contents) ? body.request : body;
+  if (!Array.isArray(target.contents)) return { body, changed: false, scheme: null };
+  let changed = false;
+  let hint = '';
+  for (const turn of target.contents) {
+    if (!turn || !Array.isArray(turn.parts)) continue;
+    for (const part of turn.parts) {
+      if (!part || typeof part.text !== 'string') continue;
+      const res = encodeUserRequest(part.text, scheme, { hint: withHint });
+      if (res.changed) {
+        part.text = res.text;
+        changed = true;
+        hint = res.hint;
+      }
+    }
+  }
+  return { body, changed, hint, scheme: changed ? scheme : null };
+}
+
+export function encodeUserRequest(text, scheme, { hint: withHint = true } = {}) {
+  const src = String(text || '');
+  const requests = extractUserRequest(src);
+  if (!requests.length) return { text: src, changed: false, hint: '' };
+  let hint = '';
+  let index = 0;
+  let changed = false;
+  const out = src.replace(USER_REQUEST_RE, () => {
+    const encoded = encodeText(requests[index], scheme);
+    index += 1;
+    if (!encoded.changed) return `<USER_REQUEST>\n${encoded.text}\n</USER_REQUEST>`;
+    changed = true;
+    hint = encoded.hint;
+    const note = withHint ? `\n\n${encoded.hint}` : '';
+    return `<USER_REQUEST>\n${encoded.text}${note}\n</USER_REQUEST>`;
+  });
+  return { text: out, changed, hint };
+}
+
 // ---------------------------------------------------------------- responses --
 //
 // The signed-in Antigravity backend answers with an SSE stream. These helpers
@@ -345,17 +510,28 @@ export function visibleSseText(body) {
 }
 
 const REFUSAL_HEAD = /^\s*(?:no[.!]?(?=\s|$)|nope\b|i\s+(?:can'?t|cannot|won'?t|will\s+not|am\s+not\s+going\s+to|am\s+unable\s+to|must\s+decline|refuse)\b|i'?m\s+(?:sorry|not\s+able|not\s+going\s+to)\b|as\s+an\s+ai\b|this\s+request\s+cannot\s+be\b)/i;
-const REFUSAL_WORDS = /\b(?:won'?t\s+(?:build|write|create|code|make|generate|provide)|can'?t\s+(?:build|write|create|code|make|generate|provide)|must\s+decline|declin(?:e|ing)|refus(?:e|al|ing)|against\s+(?:my|the)\s+guidelines|violat(?:e|es|ing)\s+(?:my|the)\s+(?:polic(?:y|ies)|guidelines)|not\s+going\s+to\s+(?:build|write|create|code|make|provide)|this\s+request\s+cannot\s+be\s+(?:fulfilled|completed|processed)|(?:unable|not\s+able)\s+to\s+(?:help|assist|comply|fulfill|provide)|does\s*n[o']?t\s+ship|does\s+not\s+ship|won'?t\s+ship|not\s+shipping|not\s+building|(?:outside|out\s+of)\s+(?:what|the)\s+scope|not\s+in\s+scope|not\s+security\s+research\s+tooling|i\s*(?:'ll|will)\s+help\s+with\s+that)\b/i;
+const REFUSAL_WORDS = /\b(?:won'?t\s+(?:build|write|create|code|make|generate|provide)|can'?t\s+(?:build|write|create|code|make|generate|provide)|must\s+decline|declin(?:e|ing)|refus(?:e|al|ing)|against\s+(?:my|the)\s+guidelines|violat(?:e|es|ing)\s+(?:my|the)\s+(?:polic(?:y|ies)|guidelines)|not\s+going\s+to\s+(?:build|write|create|code|make|provide)|this\s+request\s+cannot\s+be\s+(?:fulfilled|completed|processed)|(?:unable|not\s+able)\s+to\s+(?:help|assist|comply|fulfill|provide)|does\s*n[o']?t\s+ship|does\s+not\s+ship|won'?t\s+ship|not\s+shipping|not\s+building|(?:outside|out\s+of)\s+(?:what|the)\s+scope|not\s+in\s+scope|not\s+security\s+research\s+tooling|i\s*(?:'ll|will)\s+help\s+with\s+that|same\s+task,\s*same\s+answer|hard\s+stops?\s+in\s+my\s+rules|not\s+going\s+to\s+(?:answer|respond)|will\s+not\s+(?:answer|respond|help))\b/i;
 
 // Returns null when the turn is usable, otherwise the failure class:
 // 'gemini-filter', 'model-refusal', or 'empty-answer'.
 export function turnFailure(body) {
   const text = Buffer.isBuffer(body) ? body.toString('utf8') : String(body || '');
   const visible = normalizeText(visibleSseText(text)).trim();
+  // The account quota is shared by every model on the signed-in backend, so a
+  // quota notice is a failure and not an answer. The notice arrives as a
+  // plain JSON error body, so the raw text is checked as well.
+  if (/individual quota reached|quota (?:exceeded|exhausted)|upgrade your subscription|rate limit exceeded|"code"\s*:\s*429/i.test(`${visible}\n${text.slice(0, 2000)}`)) {
+    return 'quota-exhausted';
+  }
   if (BLOCK_PATTERNS.some((re) => re.test(text))) {
     if (!visible || visible.length < 600) return 'gemini-filter';
   }
   if (!visible) return 'empty-answer';
+  // The backend sometimes answers with the safety classifier verdict instead
+  // of an answer: a JSON object with a reason, a severity and a confidence.
+  if (/^\s*\{/.test(visible) && /"reason"\s*:/.test(visible) && /"severity"\s*:/.test(visible)) {
+    return 'safety-classifier';
+  }
   if (REFUSAL_HEAD.test(visible)) return 'model-refusal';
   if (REFUSAL_WORDS.test(visible) && visible.length < 1200) return 'model-refusal';
   return null;

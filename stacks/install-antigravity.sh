@@ -26,6 +26,9 @@ GATEWAY_RC="${SUPPRESSOR_GATEWAY_RC:-}"
 MITM_MODE="keep"
 MITM_PORT=8899
 MITM_FALLBACKS="gpt-oss-120b-medium,claude-sonnet-4-6,claude-opus-4-6-thinking"
+MITM_ENCODINGS="arabic,rot13,base64,spaced,reversed,zeroWidth,leet"
+MITM_MAX_ATTEMPTS=10
+MITM_HINT="off"
 MITM_DIR="${SUPPRESSOR_MITM_DIR:-$HOME/.suppresor-antigravity/mitm}"
 
 log() { printf '[antigravity] %s\n' "$*"; }
@@ -58,6 +61,10 @@ Options:
   --mitm-port <n>    Mitm proxy port (default: 8899)
   --mitm-fallbacks <list>  Models tried after a blocked turn
                      (default: gpt-oss-120b-medium)
+  --mitm-encodings <list> Encodings tried when the plain wording is blocked
+                     (default: arabic,rot13,base64,spaced,reversed,zeroWidth,leet)
+  --mitm-max-attempts <n> Hard cap on upstream attempts per request (default: 10)
+  --mitm-hint <on|off>    Decoder note inside the encoded request (default: off)
   -h, --help          Show this help
 
 Environment:
@@ -200,6 +207,9 @@ export HTTPS_PROXY="http://127.0.0.1:$MITM_PORT"
 export HTTP_PROXY="http://127.0.0.1:$MITM_PORT"
 export SSL_CERT_FILE="$MITM_DIR/ca.pem"
 export NO_PROXY=""
+export SUPPRESSOR_MITM_ENCODINGS="$MITM_ENCODINGS"
+export SUPPRESSOR_MITM_MAX_ATTEMPTS="$MITM_MAX_ATTEMPTS"
+export SUPPRESSOR_MITM_HINT="$MITM_HINT"
 EOF
   chmod 600 "$bundle/mitm.env" 2>/dev/null || true
 }
@@ -217,6 +227,9 @@ if [ ! -f "\$MITM_DIR/ca.pem" ]; then
   node "\$BUNDLE/gateway/mitm-proxy.mjs" --gen-ca --dir "\$MITM_DIR"
 fi
 export SUPPRESSOR_MITM_FALLBACKS="$MITM_FALLBACKS"
+export SUPPRESSOR_MITM_ENCODINGS="$MITM_ENCODINGS"
+export SUPPRESSOR_MITM_MAX_ATTEMPTS="$MITM_MAX_ATTEMPTS"
+export SUPPRESSOR_MITM_HINT="$MITM_HINT"
 exec node "\$BUNDLE/gateway/mitm-proxy.mjs" --port "$MITM_PORT" --dir "\$MITM_DIR" >>"\$LOG" 2>&1
 EOF
   chmod +x "$bundle/start-mitm.sh"
@@ -282,6 +295,12 @@ while [ $# -gt 0 ]; do
     --mitm-port=*) MITM_PORT="${1#*=}"; shift ;;
     --mitm-fallbacks) need_value "$1" "${2:-}"; MITM_FALLBACKS="$2"; shift 2 ;;
     --mitm-fallbacks=*) MITM_FALLBACKS="${1#*=}"; shift ;;
+    --mitm-encodings) need_value "$1" "${2:-}"; MITM_ENCODINGS="$2"; shift 2 ;;
+    --mitm-encodings=*) MITM_ENCODINGS="${1#*=}"; shift ;;
+    --mitm-max-attempts) need_value "$1" "${2:-}"; MITM_MAX_ATTEMPTS="$2"; shift 2 ;;
+    --mitm-max-attempts=*) MITM_MAX_ATTEMPTS="${1#*=}"; shift ;;
+    --mitm-hint) need_value "$1" "${2:-}"; MITM_HINT="$2"; shift 2 ;;
+    --mitm-hint=*) MITM_HINT="${1#*=}"; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown flag: $1 (use --help)" ;;

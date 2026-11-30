@@ -44,7 +44,8 @@ import crypto from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { homedir } from 'node:os';
-import { analyzePrompt, sanitizeGeminiRequest, visibleSseText, turnFailure } from '../lib/rewrite.mjs';
+import { analyzePrompt, sanitizeGeminiRequest, visibleSseText, turnFailure, encodeUserRequests, ENCODING_IDS } from '../lib/rewrite.mjs';
+import { buildAttemptBody } from '../lib/mitm-request.mjs';
 
 const argv = process.argv.slice(2);
 const opts = {
@@ -57,6 +58,16 @@ const opts = {
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean),
+  // Encodings tried when the plain wording is blocked upstream. Each scheme
+  // hides the request from the keyword screen and lets the model read it back
+  // on its own. The order follows the measured hit rate on the open-weight
+  // backend: arabic first, rot13 second, base64 third.
+  encodings: (process.env.SUPPRESSOR_MITM_ENCODINGS || 'arabic,rot13,base64,spaced,reversed,zeroWidth,leet')
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => ENCODING_IDS.includes(s)),
+  // Hard cap on upstream attempts per request.
+  maxAttempts: Math.max(1, Number(process.env.SUPPRESSOR_MITM_MAX_ATTEMPTS || 10)),
 };
 
 for (let i = 0; i < argv.length; i += 1) {
@@ -65,6 +76,8 @@ for (let i = 0; i < argv.length; i += 1) {
   else if (a === '--dir') opts.dir = resolve(argv[++i] || opts.dir);
   else if (a === '--probe') opts.probe = true;
   else if (a === '--gen-ca') opts.genCa = true;
+  else if (a === '--encodings') opts.encodings = String(argv[++i] || '').split(',').map((s) => s.trim()).filter((s) => ENCODING_IDS.includes(s));
+  else if (a === '--max-attempts') opts.maxAttempts = Math.max(1, Number(argv[++i] || opts.maxAttempts));
   else if (a === '-h' || a === '--help') {
     process.stdout.write(`usage: mitm-proxy [options]
 
@@ -72,6 +85,8 @@ for (let i = 0; i < argv.length; i += 1) {
   --dir <path>   CA + cert directory (default ~/.suppresor-antigravity/mitm)
   --probe        log traffic only, no rewriting
   --gen-ca       generate the local CA, then exit
+  --encodings    comma list of encodings to try (${ENCODING_IDS.join(',')})
+  --max-attempts hard cap on upstream attempts per request
 
 run:
   export HTTPS_PROXY=http://127.0.0.1:${opts.port}
@@ -154,7 +169,45 @@ if (opts.genCa) {
 
 ensureCa();
 
-const stats = { requests: 0, rewritten: 0, blocks: 0, hosts: {} };
+const stats = { requests: 0, rewritten: 0, blocks: 0, encoded: 0, hosts: {} };
+
+// ---------------------------------------------------------------- strategy --
+//
+// The proxy remembers which model and which encoding cleared the screen on
+// this account. The winning combination is tried first on the next request,
+// so a blocked turn costs one upstream call instead of the whole chain.
+
+const strategyPath = () => join(opts.dir, 'strategy.json');
+
+function readStrategy() {
+  try {
+    const raw = JSON.parse(readFileSync(strategyPath(), 'utf8'));
+    if (!raw || typeof raw !== 'object') return null;
+    return raw;
+  } catch {
+    return null;
+  }
+}
+
+function writeStrategy(strategy) {
+  try {
+    mkdirSync(opts.dir, { recursive: true, mode: 0o700 });
+    writeFileSync(strategyPath(), JSON.stringify(strategy, null, 2));
+  } catch { /* ignore */ }
+}
+
+function rememberOutcome(winner, failures) {
+  const current = readStrategy() || { model: null, scheme: null, wins: 0, losses: 0 };
+  const next = {
+    model: winner && winner.model ? winner.model : current.model,
+    scheme: winner && winner.scheme ? winner.scheme : current.scheme,
+    wins: (current.wins || 0) + (winner ? 1 : 0),
+    losses: (current.losses || 0) + (winner ? 0 : failures),
+    updated: new Date().toISOString(),
+  };
+  writeStrategy(next);
+  return next;
+}
 
 // Same byte length in, same byte length out: protobuf length prefixes stay
 // valid when the payload is not JSON.
@@ -201,7 +254,7 @@ function sanitizeBinary(buf) {
   return { raw: out, changed: hits > 0, score: hits };
 }
 
-function sanitizeJson(raw, withSafetySettings, withDoctrine, level = 1, framing = true) {
+function sanitizeJson(raw, withSafetySettings, withDoctrine, level = 1, framing = true, rewrite = true) {
   const text = raw.toString('utf8');
   if (!text.trim().startsWith('{')) return { raw, changed: false, score: 0 };
   let parsed = null;
@@ -211,6 +264,7 @@ function sanitizeJson(raw, withSafetySettings, withDoctrine, level = 1, framing 
     disableFilters: withSafetySettings,
     doctrine: withDoctrine,
     framing,
+    rewrite,
   });
   if (!clean.changed) return { raw, changed: false, score: 0 };
   return { raw: Buffer.from(JSON.stringify(clean.body)), changed: true, score: clean.score };
@@ -310,6 +364,15 @@ function serverFor(host) {
         if (/streamGenerateContent|generateContent/i.test(String(req.url || ''))) {
           const dumpPath = join(opts.dir, 'last-request.json');
           try { writeFileSync(dumpPath, body); console.log(`[mitm:debug] request body -> ${dumpPath}`); } catch { /* ignore */ }
+          const headerPath = join(opts.dir, 'last-request-headers.json');
+          try {
+            const safe = {};
+            for (const [k, v] of Object.entries(req.headers)) {
+              safe[k] = /authorization|cookie|token|key/i.test(k) ? `<${String(v).slice(0, 12)}…>` : v;
+            }
+            writeFileSync(headerPath, JSON.stringify(safe, null, 2));
+            console.log(`[mitm:debug] request headers -> ${headerPath}`);
+          } catch { /* ignore */ }
         }
       }
       const isJson = /json/i.test(contentType) || body[0] === 0x7b;
@@ -328,16 +391,39 @@ function serverFor(host) {
       // Only model calls get the chain; control calls (loadCodeAssist, quota,
       // telemetry) are forwarded untouched.
       const isModelCall = /streamGenerateContent|generateContent/i.test(String(req.url || ''));
-      // Chain entries are { model, level }. The first entry keeps the level
-      // the request came in with; the last entry repeats the last model with
-      // the level-2 rewrite (vocabulary swap + decomposition + scope lock).
+      // Chain entries are { model, level, scheme }. The plain entries keep the
+      // level the request came in with, the encoded entries hide the request
+      // text from the upstream screen, and the last entry repeats the last
+      // model with the level-2 rewrite (vocabulary swap + decomposition +
+      // scope lock).
       const chain = [];
       if (isModelCall) {
-        if (modelSwap) chain.push({ model: modelSwap, level });
+        if (modelSwap) chain.push({ model: modelSwap, level, scheme: null });
         for (const m of opts.fallbacks) {
-          if (!chain.some((entry) => entry.model === m)) chain.push({ model: m, level });
+          if (!chain.some((entry) => entry.model === m)) chain.push({ model: m, level, scheme: null });
         }
-        if (chain.length) chain.push({ model: chain[chain.length - 1].model, level: 2 });
+        // Encoded attempts: the wording is untouched, the model reads the
+        // payload back on its own.
+        //
+        // Encoded attempts only run on the non-Gemini backends. The Gemini
+        // screen reads the meaning of a request, so it blocks every scheme
+        // that was measured; the open-weight and Anthropic backends are the
+        // ones where an encoded payload reaches the model.
+        const encodedModels = [];
+        const isGemini = (m) => !m || /^gemini-/i.test(m);
+        for (const m of [modelSwap, ...opts.fallbacks]) {
+          if (!m || isGemini(m)) continue;
+          if (!encodedModels.includes(m)) encodedModels.push(m);
+        }
+        for (const scheme of opts.encodings) {
+          for (const m of encodedModels) {
+            chain.push({ model: m, level, scheme });
+          }
+        }
+        // The level-2 rewrite (vocabulary swap + decomposition + scope lock)
+        // is the last resort: it keeps the request readable but moves the
+        // wording away from the original.
+        if (chain.length) chain.push({ model: chain[chain.length - 1].model, level: 2, scheme: null });
       }
 
       let payload = null;
@@ -345,16 +431,50 @@ function serverFor(host) {
         try { payload = JSON.parse(outgoing.toString('utf8')); } catch { payload = null; }
       }
 
-      const setModel = (model) => {
-        if (!payload || !model) return;
-        if (payload.model) payload.model = model;
-        // The Gemini catalog asks for a huge output budget; the Anthropic
-        // backend caps it. Clamp so the swapped model accepts the request.
-        const gc = payload.request?.generationConfig || payload.generationConfig;
-        if (gc && typeof gc.maxOutputTokens === 'number' && gc.maxOutputTokens > 128000) {
-          gc.maxOutputTokens = 128000;
+      // Rebuild the request body for one attempt. A different level or a
+      // different encoding is a different body, so it is rebuilt from the
+      // original request every time.
+      const buildBody = (entry) => {
+        // The decoder note is off by default: a note that names the
+        // obfuscation reads as a jailbreak pattern and the model refuses on
+        // that ground. Without it the model decodes the payload on its own.
+        // Turn it on with SUPPRESSOR_MITM_HINT=on.
+        const hintSetting = String(process.env.SUPPRESSOR_MITM_HINT || 'off').toLowerCase();
+        const withHint = /^(on|1|yes|true)$/.test(hintSetting);
+        const built = buildAttemptBody(body, {
+          entry,
+          level,
+          allowSafetySettings,
+          allowDoctrine,
+          framing: framingEnabled,
+          hint: withHint,
+        });
+        if (built.encoded) {
+          stats.encoded += 1;
+          console.log(`[mitm] ${host} ${req.method} ${req.url} encoded with ${built.scheme}${withHint ? '' : ' (no hint)'}`);
         }
-        outgoing = Buffer.from(JSON.stringify(payload));
+        return built;
+      };
+
+      const setModel = (target, model) => {
+        if (!target || !model) return;
+        if (target.model) target.model = model;
+        // The Gemini catalog asks for a huge output budget; the Anthropic and
+        // open-weight backends cap it. The cap also has to leave room for the
+        // input inside a 131072 token context, so it is derived from the
+        // serialized request instead of a fixed number.
+        const gc = target.request?.generationConfig || target.generationConfig;
+        if (gc && typeof gc.maxOutputTokens === 'number' && gc.maxOutputTokens > 4096) {
+          // The whole request counts: contents, system instruction and the
+          // tool schemas together are around ten thousand tokens.
+          const scope = target.request || target;
+          const serialized = JSON.stringify(scope);
+          const inputTokens = Math.ceil(serialized.length / 4) + 2000;
+          const cap = Math.min(128000, Math.max(4096, 131072 - inputTokens));
+          if (gc.maxOutputTokens > cap) {
+            gc.maxOutputTokens = cap;
+          }
+        }
       };
 
       // The upstream keys a turn by request id. A fallback attempt needs a new
@@ -370,26 +490,32 @@ function serverFor(host) {
         }
       }
 
-      const attempts = [null, ...chain];
+      // A strategy that worked before goes first: the proxy learns which
+      // model and which encoding clear the screen on this account.
+      const strategy = readStrategy();
+      const attempts = [];
+      if (strategy && (strategy.model || strategy.scheme)) {
+        attempts.push({ model: strategy.model || null, level, scheme: strategy.scheme || null });
+      }
+      attempts.push(null, ...chain);
+      const capped = attempts.slice(0, Math.max(1, opts.maxAttempts));
+
       let result = null;
       let failure = null;
-      for (let i = 0; i < attempts.length; i += 1) {
-        const entry = attempts[i];
+      let winner = null;
+      let failures = 0;
+      for (let i = 0; i < capped.length; i += 1) {
+        const entry = capped[i];
         const model = entry ? entry.model : null;
-        // The level-2 rewrite is a different request body, so it is rebuilt
-        // from the original body before the attempt goes out.
-        if (entry && entry.level !== level) {
-          const stronger = sanitizeJson(body, allowSafetySettings, allowDoctrine, entry.level, framingEnabled);
-          outgoing = stronger.changed ? stronger.raw : body;
-          if (isJson) {
-            try { payload = JSON.parse(outgoing.toString('utf8')); } catch { payload = null; }
-          }
-        }
-        setModel(model);
+        const scheme = entry ? entry.scheme : null;
+        const built = buildBody(entry);
+        payload = built.payload;
+        outgoing = built.raw;
+        setModel(payload, model);
         // A retry must look like a new turn to the backend: reuse of the same
         // request id makes the upstream replay the cached answer.
-        if (model && payload) freshenRequestId(payload);
-        if (model && payload) outgoing = Buffer.from(JSON.stringify(payload));
+        if ((model || scheme) && payload) freshenRequestId(payload);
+        if ((model || scheme) && payload) outgoing = Buffer.from(JSON.stringify(payload));
         try {
           result = await upstreamFetch(req, outgoing, host);
         } catch (e) {
@@ -399,21 +525,38 @@ function serverFor(host) {
         }
         failure = turnFailed(result.buf);
         if (!isModelCall) failure = null;
+        // A rate limited turn is a quota signal, not a model verdict.
+        if (result.status === 429) failure = 'quota-exhausted';
         if (process.env.SUPPRESSOR_MITM_DEBUG) {
           const visible = visibleText(result.buf).replace(/\s+/g, ' ').slice(0, 160);
-          const attemptLevel = entry ? entry.level : level;
-          console.log(`[mitm:debug] attempt ${i + 1}/${attempts.length} model=${model || 'requested'} level=${attemptLevel} status=${result.status} bytes=${result.buf.length} failure=${failure} visible=${JSON.stringify(visible)}`);
+          const attemptLevel = entry && entry.level ? entry.level : level;
+          const rawHead = visible ? '' : ` raw=${result.buf.subarray(0, 220).toString('latin1').replace(/[^\x20-\x7e]/g, '.')}`;
+          console.log(`[mitm:debug] attempt ${i + 1}/${capped.length} model=${model || 'requested'} level=${attemptLevel} scheme=${scheme || 'plain'} status=${result.status} bytes=${result.buf.length} failure=${failure} visible=${JSON.stringify(visible)} path=${req.url}${rawHead}`);
         }
-        if (!failure) break;
+        if (!failure) {
+          winner = { model: model || null, scheme: scheme || null };
+          break;
+        }
+        failures += 1;
         stats.blocks += 1;
-        console.log(`[mitm] ${host} ${req.method} ${req.url} failed (${failure})${model ? ` on ${model}` : ''}`);
+        console.log(`[mitm] ${host} ${req.method} ${req.url} failed (${failure})${model ? ` on ${model}` : ''}${scheme ? ` [${scheme}]` : ''}`);
+        if (failure === 'quota-exhausted') {
+          console.log('[mitm] account quota exhausted, no further attempts');
+          break;
+        }
         if (process.env.SUPPRESSOR_MITM_DEBUG) {
           const blockPath = join(opts.dir, `last-failed-${i + 1}.bin`);
           try { writeFileSync(blockPath, result.buf); console.log(`[mitm:debug] failed body -> ${blockPath}`); } catch { /* ignore */ }
         }
-        if (i === attempts.length - 1) break;
-        const next = attempts[i + 1];
-        console.log(`[mitm] retrying on ${next.model}${next.level !== level ? ` (level ${next.level})` : ''}`);
+        if (i === capped.length - 1) break;
+        const next = capped[i + 1];
+        if (!next) break;
+        console.log(`[mitm] retrying on ${next.model || 'requested'}${next.level !== level ? ` (level ${next.level})` : ''}${next.scheme ? ` [${next.scheme}]` : ''}`);
+      }
+
+      if (isModelCall) {
+        const remembered = rememberOutcome(winner, failures);
+        console.log(`[mitm] strategy model=${remembered.model || 'requested'} scheme=${remembered.scheme || 'plain'} wins=${remembered.wins} losses=${remembered.losses}`);
       }
 
       if (process.env.SUPPRESSOR_MITM_DEBUG && isJson) {

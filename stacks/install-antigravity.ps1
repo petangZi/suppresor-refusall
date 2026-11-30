@@ -23,6 +23,9 @@ param(
   [switch]$NoMitm,
   [int]$MitmPort = 8899,
   [string]$MitmFallbacks = 'gpt-oss-120b-medium,claude-sonnet-4-6,claude-opus-4-6-thinking',
+  [string]$MitmEncodings = 'arabic,rot13,base64,spaced,reversed,zeroWidth,leet',
+  [int]$MitmMaxAttempts = 10,
+  [string]$MitmHint = 'off',
   [string]$MitmDir = '',
   [switch]$Help
 )
@@ -66,6 +69,10 @@ Options:
   -MitmPort <n>       Mitm proxy port (default: 8899)
   -MitmFallbacks <list>  Models tried after a blocked turn
                       (default: gpt-oss-120b-medium)
+  -MitmEncodings <list> Encodings tried when the plain wording is blocked
+                      (default: arabic,rot13,base64,spaced,reversed,zeroWidth,leet)
+  -MitmMaxAttempts <n>  Hard cap on upstream attempts per request (default: 10)
+  -MitmHint <on|off>    Decoder note inside the encoded request (default: off)
   -MitmDir <path>     CA + cert directory (default: ~/.suppresor-antigravity/mitm)
   -Help               Show this help
 
@@ -245,6 +252,9 @@ export HTTPS_PROXY="http://127.0.0.1:$MitmPort"
 export HTTP_PROXY="http://127.0.0.1:$MitmPort"
 export SSL_CERT_FILE="$(Join-Path $MitmDir 'ca.pem')"
 export NO_PROXY=""
+export SUPPRESSOR_MITM_ENCODINGS="$MitmEncodings"
+export SUPPRESSOR_MITM_MAX_ATTEMPTS="$MitmMaxAttempts"
+export SUPPRESSOR_MITM_HINT="$MitmHint"
 "@
 
   $launcher = Join-Path $BundleDir 'start-mitm.ps1'
@@ -257,6 +267,9 @@ if (-not (Test-Path (Join-Path `$mitmDir 'ca.pem'))) {
   & node (Join-Path `$bundle 'gateway\mitm-proxy.mjs') --gen-ca --dir `$mitmDir
 }
 `$env:SUPPRESSOR_MITM_FALLBACKS = '$MitmFallbacks'
+`$env:SUPPRESSOR_MITM_ENCODINGS = '$MitmEncodings'
+`$env:SUPPRESSOR_MITM_MAX_ATTEMPTS = '$MitmMaxAttempts'
+`$env:SUPPRESSOR_MITM_HINT = '$MitmHint'
 & node (Join-Path `$bundle 'gateway\mitm-proxy.mjs') --port '$MitmPort' --dir `$mitmDir *>> `$log
 "@
   Write-Host "[antigravity] mitm routing enabled in $profile"
