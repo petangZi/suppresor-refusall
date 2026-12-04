@@ -1,0 +1,47 @@
+name: security-regression
+
+# The audit of 2026-12-04 turned into regression tests: firestore rules, gate
+# transport, release signature, secret scan, MITM scope. They run on every push
+# to main and on every pull request.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  security:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [18, 20, 22]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The secret scan walks the full diff history, so the whole history
+          # has to be present.
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm ci
+      - name: security regression tests
+        run: >-
+          node --test
+          tests/firestore-rules.test.mjs
+          tests/gate-security.test.mjs
+          tests/release-manifest.test.mjs
+          tests/antigravity-mitm-scope.test.mjs
+          tests/project-config-regex.test.mjs
+          tests/firestore-client-budget.test.mjs
+          tests/license-bypass.test.mjs
+          tests/no-secrets.test.mjs
+      - name: full suite
+        run: npm test
+      - name: release manifest is in sync
+        run: node scripts/sign-release.mjs --check

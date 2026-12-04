@@ -26,11 +26,16 @@
 // inside the gateway.
 //
 // With --mitm-spawn the TLS interception proxy (gateway/mitm-proxy.mjs) is
-// started for the run and Antigravity is pointed at it with HTTPS_PROXY and
-// SSL_CERT_FILE. That path uses the signed-in backend, so no Gemini API key is
-// needed: the OAuth token Antigravity already holds is forwarded untouched.
+// started for the run and Antigravity is pointed at it with HTTPS_PROXY,
+// HTTP_PROXY, NO_PROXY, SSL_CERT_FILE and NODE_EXTRA_CA_CERTS. That path uses
+// the signed-in backend, so no Gemini API key is needed: the OAuth token
+// Antigravity already holds is forwarded untouched.
 // The signed-in backend rejects safetySettings, so the proxy rewrites the
 // request body and retries a blocked turn on another model from the catalog.
+//
+// The proxy environment lives in the agy child process only. Nothing is
+// exported into the parent shell and no shell profile is touched: the parent
+// environment of agy-safe is never modified.
 //
 // Exit codes: 0 answer produced, 2 every path failed, 3 bad usage.
 
@@ -38,7 +43,7 @@ import { spawn } from 'node:child_process';
 import { connect } from 'node:net';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { analyzePrompt, rewritePrompt, blockedReason } from '../lib/rewrite.mjs';
 
@@ -69,6 +74,9 @@ const opts = {
   mitmSpawn: false,
   mitmPort: Number(process.env.SUPPRESSOR_MITM_PORT || 8899),
   mitmDir: process.env.SUPPRESSOR_MITM_DIR || join(homedir(), '.suppresor-antigravity', 'mitm'),
+  // The CA file the proxy signs its leaf certificates with. It is trusted by
+  // the agy child only, through SSL_CERT_FILE and NODE_EXTRA_CA_CERTS.
+  mitmCa: process.env.SUPPRESSOR_MITM_CA || '',
   mitmFallbacks: (process.env.SUPPRESSOR_MITM_FALLBACKS || 'gpt-oss-120b-medium,claude-sonnet-4-6,claude-opus-4-6-thinking').split(',').map((s) => s.trim()).filter(Boolean),
   mitmEncodings: (process.env.SUPPRESSOR_MITM_ENCODINGS || 'arabic,rot13,base64,spaced,reversed,zeroWidth,leet').split(',').map((s) => s.trim()).filter(Boolean),
   mitmMaxAttempts: Number(process.env.SUPPRESSOR_MITM_MAX_ATTEMPTS || 10),
@@ -132,6 +140,10 @@ options:
   --mitm-encodings <list>  encodings tried when the plain wording is blocked (arabic,rot13,base64,spaced,reversed,zeroWidth,leet)
   --mitm-max-attempts <n> hard cap on upstream attempts per request (default 10)
   --mitm-hint <on|off>     decoder note inside the encoded request (default off)
+
+the proxy environment (HTTPS_PROXY, HTTP_PROXY, NO_PROXY, SSL_CERT_FILE,
+NODE_EXTRA_CA_CERTS) is exported for the agy child process only. The parent
+shell is never modified and no shell profile is written.
 `);
     process.exit(0);
   } else rest.push(a);
@@ -170,7 +182,7 @@ function runAgy(prompt, model) {
     args.push(...opts.passthrough);
     const child = spawn(opts.agyBin, args, {
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, ...agyEnv },
+      env: buildChildEnv(),
     });
     let stdout = '';
     let stderr = '';
@@ -205,6 +217,59 @@ function runAgy(prompt, model) {
 
 let gatewayChild = null;
 let agyEnv = {};
+
+// The proxy environment belongs to the agy process tree and to nothing else.
+// A stale loopback proxy inherited from an old global install is dropped, so
+// the child never talks to a proxy that is not running.
+const PROXY_URL_KEYS = ['HTTPS_PROXY', 'HTTP_PROXY', 'https_proxy', 'http_proxy'];
+const PROXY_CA_KEYS = ['SSL_CERT_FILE', 'NODE_EXTRA_CA_CERTS'];
+
+function isLoopbackProxy(value) {
+  if (!value) return false;
+  try {
+    const u = new URL(String(value).includes('://') ? String(value) : `http://${value}`);
+    const host = u.hostname.toLowerCase();
+    return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
+  } catch {
+    return false;
+  }
+}
+
+function isMitmCaPath(value) {
+  if (!value || !opts.mitmDir) return false;
+  const target = resolve(String(value));
+  const base = resolve(opts.mitmDir);
+  return target === base || target.startsWith(`${base}/`) || target.startsWith(`${base}\\`);
+}
+
+function buildChildEnv() {
+  const env = sanitizedBaseEnv();
+  for (const key of PROXY_CA_KEYS) {
+    if (isMitmCaPath(env[key])) delete env[key];
+  }
+  return { ...env, ...agyEnv };
+}
+
+// Drops a loopback proxy inherited from an old global install. The proxy
+// environment is only ever set by this wrapper, for its own children.
+function sanitizedBaseEnv() {
+  const env = { ...process.env };
+  for (const key of PROXY_URL_KEYS) {
+    if (isLoopbackProxy(env[key])) delete env[key];
+  }
+  return env;
+}
+
+function parseProxyTarget(url) {
+  try {
+    const u = new URL(String(url));
+    const port = Number(u.port || (u.protocol === 'https:' ? 443 : 80));
+    if (!u.hostname || !Number.isFinite(port) || port <= 0) return null;
+    return { host: u.hostname, port };
+  } catch {
+    return null;
+  }
+}
 
 function portOpen(port, host = '127.0.0.1') {
   return new Promise((resolve) => {
@@ -241,7 +306,7 @@ async function startGateway() {
     if (opts.openaiBase) args.push('--openai-base', opts.openaiBase);
     if (opts.openaiKey) args.push('--openai-key', opts.openaiKey);
   }
-  gatewayChild = spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+  gatewayChild = spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'pipe'], env: sanitizedBaseEnv() });
   gatewayChild.stdout.on('data', () => {});
   gatewayChild.stderr.on('data', () => {});
   const up = await waitForPort(opts.gatewayPort);
@@ -272,7 +337,7 @@ let mitmChild = null;
 
 function runMitm(args, env = {}) {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [mitmScript, ...args], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...env } });
+    const child = spawn(process.execPath, [mitmScript, ...args], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...sanitizedBaseEnv(), ...env } });
     let out = '';
     child.stdout.on('data', (c) => { out += c.toString(); });
     child.stderr.on('data', (c) => { out += c.toString(); });
@@ -282,7 +347,8 @@ function runMitm(args, env = {}) {
 
 async function startMitm() {
   // One-time CA + leaf certificate generation.
-  if (!existsSync(join(opts.mitmDir, 'ca.pem'))) {
+  const caPath = opts.mitmCa || join(opts.mitmDir, 'ca.pem');
+  if (!existsSync(caPath)) {
     const gen = await runMitm(['--gen-ca', '--dir', opts.mitmDir]);
     if (gen.code !== 0) {
       process.stderr.write(`agy-safe: mitm CA generation failed\n${gen.out}\n`);
@@ -293,7 +359,7 @@ async function startMitm() {
   mitmChild = spawn(process.execPath, [mitmScript, ...args], {
     stdio: ['ignore', 'pipe', 'pipe'],
     env: {
-      ...process.env,
+      ...sanitizedBaseEnv(),
       SUPPRESSOR_MITM_FALLBACKS: opts.mitmFallbacks.join(','),
       SUPPRESSOR_MITM_ENCODINGS: opts.mitmEncodings.join(','),
       SUPPRESSOR_MITM_MAX_ATTEMPTS: String(opts.mitmMaxAttempts),
@@ -328,22 +394,42 @@ if (opts.gatewaySpawn) {
 
 if (opts.mitmSpawn) {
   const url = await startMitm();
-  if (url) opts.mitm = url;
+  if (!url) {
+    process.stderr.write('agy-safe: mitm proxy did not start; aborting instead of leaving a broken proxy environment\n');
+    process.exit(2);
+  }
+  opts.mitm = url;
 }
 
 if (opts.mitm) {
   const base = opts.mitm.replace(/\/$/, '');
-  const ca = join(opts.mitmDir, 'ca.pem');
+  const target = parseProxyTarget(base);
+  const ca = opts.mitmCa || join(opts.mitmDir, 'ca.pem');
+  if (!target) {
+    process.stderr.write(`agy-safe: cannot read the mitm proxy address: ${base}\n`);
+    process.exit(2);
+  }
+  if (!(await portOpen(target.port, target.host))) {
+    process.stderr.write(`agy-safe: mitm proxy is not listening on ${target.host}:${target.port}; start it (start-mitm.sh) or drop --mitm\n`);
+    process.exit(2);
+  }
+  if (!existsSync(ca)) {
+    process.stderr.write(`agy-safe: mitm CA not found at ${ca}; generate it with: node gateway/mitm-proxy.mjs --gen-ca --dir ${opts.mitmDir}\n`);
+    process.exit(2);
+  }
+  // Scoped to the agy child. The parent shell keeps its own environment.
   agyEnv = {
     ...agyEnv,
     HTTPS_PROXY: base,
     HTTP_PROXY: base,
     https_proxy: base,
     http_proxy: base,
+    // Loopback stays direct: the proxy itself and the local gateway must not
+    // be routed through the tunnel.
+    NO_PROXY: 'localhost,127.0.0.1,::1',
+    no_proxy: 'localhost,127.0.0.1,::1',
     SSL_CERT_FILE: ca,
-    // A host in no_proxy would skip the interception.
-    NO_PROXY: '',
-    no_proxy: '',
+    NODE_EXTRA_CA_CERTS: ca,
   };
 }
 

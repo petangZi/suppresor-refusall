@@ -24,11 +24,34 @@ function stateDir() {
 
 const cachePath = join(stateDir(), '.suppresor-gate-token.json');
 
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
+
+// The env name exists in two spellings in this repo (double-S and single-S).
+// Both are accepted, the double-S form wins when both are set.
+function gateUrlEnv() {
+  const raw = process.env.SUPPRESSOR_GATE_URL;
+  if (raw !== undefined) return raw;
+  return process.env.SUPPRESOR_GATE_URL;
+}
+
 export function gateUrl() {
-  if (process.env.SUPPRESOR_OFFLINE === '1') return null;
-  const url = process.env.SUPPRESOR_GATE_URL;
+  if (process.env.SUPPRESSOR_OFFLINE === '1' || process.env.SUPPRESOR_OFFLINE === '1') return null;
+  const url = gateUrlEnv();
   if (url === 'off' || url === '') return null;
-  return (url || 'http://127.0.0.1:8787').replace(/\/+$/, '');
+  const value = (url || 'http://127.0.0.1:8787').replace(/\/+$/, '');
+  let parsed;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new Error('SUPPRESSOR_GATE_URL must be a valid URL');
+  }
+  // The license key and the session token travel in this request, so anything
+  // that is not the local loopback has to be encrypted in transit.
+  const hostname = parsed.hostname.toLowerCase().replace(/^\[/, '').replace(/\]$/, '');
+  if (parsed.protocol !== 'https:' && !LOOPBACK_HOSTS.has(hostname)) {
+    throw new Error('SUPPRESSOR_GATE_URL must use https:// for non-loopback hosts');
+  }
+  return value;
 }
 
 function b64urlDecode(s) {

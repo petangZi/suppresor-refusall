@@ -82,7 +82,7 @@ itu tanpa login. Kalau dokumen berisi `key`/`keyHash`, data itu ikut terbaca.
 
 ### P1 — penting
 
-6. **Admin auth.** Passphrase `GODSCRIPTOR_MASTER_SECURE_2026` sudah terekspos:
+6. **Admin auth.** Passphrase admin lama sudah terekspos (nilainya sengaja tidak dicantumkan di repo ini karena sudah bocor):
    ganti, simpan sebagai hash (argon2/scrypt), rate limit login, cookie
    `HttpOnly; Secure; SameSite=Strict`, TTL pendek, rotasi sesi.
 7. **Rate limit endpoint publik** (`redeem`, `login`, `chat/completions`) per IP dan
@@ -107,3 +107,73 @@ itu tanpa login. Kalau dokumen berisi `key`/`keyHash`, data itu ikut terbaca.
 node verify-rules.mjs        # 7/7  (script di repo ops privat)
 node --test tests/gate-express.test.mjs tests/gate-express-ip.test.mjs
 ```
+
+## 5. Remediasi audit 2026-12-04 (rilis 2.16.5)
+
+Audit `PENTEST-suppresor-refusall.md` menemukan 1 Critical, 3 High, 6 Medium,
+5 Low/Info. Patch repo sudah masuk di 2.16.5; sisanya adalah aksi live.
+
+### 5.1 Yang ditutup di repo
+
+| ID | Perbaikan | File |
+|---|---|---|
+| C-1 | `isAdmin()` hanya pakai custom claim (`admin == true` / `role` claim), tidak baca dokumen user dan tidak membandingkan email. `users/{uid}` create hanya ledger (`deviceId`, `keyRef`, `uses`, `lastUseAt`) dan `uses == 0` | `firestore.rules` |
+| H-1 | Passphrase admin dan passphrase legacy dihapus dari `STATUS.md` dan dokumen ini; `tests/no-secrets.test.mjs` sekarang memindai bentuk passphrase, default secret hardcoded, dan membekukan jumlah leak lama di history | `STATUS.md`, `tests/no-secrets.test.mjs` |
+| H-2 | Update dan install menarik artefak dari tag immutable `v<version>`, memverifikasi signature Ed25519 atas `release/SHA256SUMS`, lalu memverifikasi SHA-256 tiap file sebelum dipakai. Tidak ada retry tanpa verifikasi | `scripts/update.mjs`, `install.mjs`, `install.sh`, `scripts/release-manifest.mjs` |
+| H-3 | `prompts` admin-only untuk tulis; `auditLogs` dan `systemLogs` `create/update/delete: if false`; voter poll hanya boleh menambah uid-nya sendiri | `firestore.rules` |
+| M-1 | `x-gate-ip` hanya dipercaya bila membawa marker internal per-proses; tanpa marker semua request masuk satu bucket | `server/gate.mjs`, `server/gate-express.mjs` |
+| M-2 | Env bypass dan file penanda dihapus dari build; license `unverified` = `allowed:false, blocked:true, tier:'none'`; device binding pindah ke server | `license.mjs`, `license-key.mjs` |
+| M-3 | Installer tidak lagi menulis proxy env ke profil shell; env proxy hanya diekspor untuk proses `agy` | `stacks/install-antigravity.sh`, `stacks/antigravity/bin/agy-safe.mjs` |
+| M-4 | `SUPPRESOR_GATE_URL` non-loopback wajib `https://` | `gate-client.mjs` |
+| M-5 | Regex project config ditolak sebelum compile bila punya nested quantifier, dijalankan di worker dengan timeout, dan hanya dimuat setelah opt-in eksplisit | `project-config.mjs` |
+| M-6 | Budget write per jam per proses (default 500) di sisi klien; device tidak lagi ditulis dari klien | `firestore-client.js` |
+| L-1…L-5 | `accessKeys` get butuh auth; state gate disapu (TTL + batas entri); CONNECT MITM dibatasi allowlist; rules repo disamakan dengan policies live | `firestore.rules`, `server/gate.mjs`, `stacks/antigravity/gateway/mitm-proxy.mjs` |
+
+### 5.2 Aksi live yang belum dilakukan (butuh akses project)
+
+1. **Rotasi semua kredensial yang pernah muncul di chat atau respons API.** Admin
+   passphrase, `SUPPRESOR_GATE_SECRET`, `SUPPRESOR_BRIDGE_KEY`, token signing key,
+   dan seluruh license key lama. Kredensial yang bocor tidak bisa "dibatalkan" di repo.
+2. **Deploy rules hasil patch — merge, bukan overwrite.** Rules live lebih ketat di
+   beberapa path (`prompts` read 403, `accessKeys` format `TKI-*` 403). File rules
+   di repo adalah sumber deploy, jadi kalau file itu di-upload apa adanya, read
+   publik `prompts` dan beberapa path lain ikut longgar. Ambil conditions yang
+   lebih ketat dari rules live, gabung dengan patch di repo, lalu deploy:
+
+   ```bash
+   # 1. bandingkan dulu
+   gcloud firebase firestore rules describe \
+     --project crafty-joy-d6d0h \
+     --database='ai-studio-tikitikifirehub-2c738d85-fa44-44fe8-9139-9a025f0ef977' \
+     > live-rules.txt
+   diff -u live-rules.txt firestore.rules
+
+   # 2. deploy rules gabungan
+   firebase deploy --only firestore:rules --project crafty-joy-d6d0h --dry-run
+   firebase deploy --only firestore:rules --project crafty-joy-d6d0h
+   ```
+
+   Kalau `firebase` CLI tidak ada, rules bisa dikirim lewat Admin SDK
+   (`admin.firestore().setSecurityRules(...)`) — sama saja: rules yang dipakai
+   harus Conditions live yang lebih ketat PLUS patch C-1/H-3/L-1/L-2 dari repo.
+
+3. **Set custom claim admin dari server**, bukan dari payload klien:
+
+   ```js
+   await admin.auth().setCustomUserClaims(uid, { admin: true });
+   ```
+
+   Token tanpa claim `admin`/`role` kehilangan akses admin sampai claim diset.
+4. **Persempit anonymous auth** (`signIn.anonymous.enabled = false`) kalau plugin
+   sudah lewat gate, dan set **budget alert** + **App Check** untuk Firestore/Auth.
+5. **Rewrite history git** untuk membuang passphrase lama. Ini operasi destruktif
+   dan belum dijalankan: perlu keputusan eksplisit.
+
+### 5.3 Catatan
+
+- Signature rilis memakai keypair Ed25519. Public key tertanam di
+  `scripts/release-manifest.mjs`, `install.mjs`, dan `install.sh`; private key
+  disimpan di luar repo (`~/.suppresor/release-signing-key.pem`, mode 0600).
+- `release/SHA256SUMS` harus di-regenerate setiap kali file rilis berubah:
+  `node scripts/sign-release.mjs` (dan `node scripts/sign-release.mjs --check`
+  untuk memastikan manifest commit masih cocok dengan isi repo).

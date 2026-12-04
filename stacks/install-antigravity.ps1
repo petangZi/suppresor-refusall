@@ -64,8 +64,10 @@ Options:
   -GatewayOpenAiBase <url>  OpenAI-compatible upstream for the gateway
   -GatewayProfile <path>    PowerShell profile to patch (default: $PROFILE)
   -Mitm               Route Antigravity through the local TLS interception proxy
-                      (signed-in backend, no Gemini API key needed)
-  -NoMitm             Remove the mitm routing from the PowerShell profile
+                       (signed-in backend, no Gemini API key needed).
+                       The proxy env is scoped to the agy process by
+                       bin\agy-safe.mjs, never to the shell.
+  -NoMitm             Remove the legacy mitm routing block from the shell profiles
   -MitmPort <n>       Mitm proxy port (default: 8899)
   -MitmFallbacks <list>  Models tried after a blocked turn
                       (default: gpt-oss-120b-medium)
@@ -107,22 +109,6 @@ $BridgeGatewayDir = Join-Path $StackDir 'antigravity\gateway'
 $BundleCheck = Join-Path $StackDir 'antigravity\tools\check-bundle-imports.mjs'
 if (-not (Test-Path $BundleCheck)) { Write-Host "[antigravity] error: missing $BundleCheck"; exit 1 }
 
-if ($Uninstall) {
-  if (Get-Command agy -ErrorAction SilentlyContinue) {
-    & agy plugin uninstall suppresor-refusall 2>$null | Out-Null
-    & agy mcp remove suppresor-refusall 2>$null | Out-Null
-  }
-  Disable-Gateway $Bundle
-  Disable-Mitm $Bundle
-  if (Test-Path $Bundle) { Remove-Item $Bundle -Recurse -Force }
-  if ($Workspace) {
-    $wsPlugin = Join-Path $Workspace '.agents\plugins\suppresor-refusall'
-    if (Test-Path $wsPlugin) { Remove-Item $wsPlugin -Recurse -Force }
-  }
-  Write-Host '[antigravity] removed plugin, bundle, gateway routing, mitm routing, and MCP entry'
-  exit 0
-}
-
 $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
 if (-not $nodeCmd) { throw 'node not found (Node.js 18+ required)' }
 $Node = $nodeCmd.Source
@@ -134,6 +120,15 @@ $script:GatewayEnd = '# <<< suppresor-refusall gateway <<<'
 $script:MitmBegin = '# >>> suppresor-refusall mitm >>>'
 $script:MitmEnd = '# <<< suppresor-refusall mitm <<<'
 if (-not $MitmDir) { $MitmDir = Join-Path $HOME '.suppresor-antigravity\mitm' }
+
+# The proxy variables an old install wrote into a shell profile. They are
+# never written again: the proxy environment belongs to the agy process and is
+# exported by bin/agy-safe.mjs. This list only exists so an upgrade can
+# delete the legacy block.
+$script:ProxyEnvVars = @(
+  'HTTPS_PROXY', 'HTTP_PROXY', 'https_proxy', 'http_proxy',
+  'SSL_CERT_FILE', 'NODE_EXTRA_CA_CERTS', 'NO_PROXY', 'no_proxy'
+)
 
 function Get-GatewayProfilePath {
   if ($GatewayProfile) { return $GatewayProfile }
@@ -213,48 +208,75 @@ function Disable-Gateway {
 # The signed-in Antigravity backend (Gmail OAuth) needs no Gemini API key.
 # The proxy terminates TLS with a local CA, rewrites the request body, and
 # retries a blocked turn on another model from the catalog.
+#
+# The proxy environment is never installed globally. It is exported by the
+# per-process wrapper bin/agy-safe.mjs, for the agy child only. An old install
+# wrote a managed block into a shell profile; that block is deleted from every
+# profile below so an upgrade cleans up after itself.
 
+# Every shell profile an old install could have touched. Nothing is written
+# to any of them; the list exists so the legacy block can be removed.
+function Get-MitmProfileCandidates {
+  $targets = New-Object System.Collections.Generic.List[string]
+  if ($GatewayProfile) { $targets.Add($GatewayProfile) }
+  elseif ($PROFILE) { $targets.Add($PROFILE) }
+  foreach ($name in @('.bashrc', '.zshrc', '.profile', '.bash_profile', '.zprofile')) {
+    $targets.Add((Join-Path $HOME $name))
+  }
+  $envDir = Join-Path $HOME '.config\environment.d'
+  if (Test-Path $envDir) {
+    Get-ChildItem (Join-Path $envDir '*.conf') -ErrorAction SilentlyContinue | ForEach-Object {
+      $targets.Add($_.FullName)
+    }
+  }
+  return $targets
+}
+
+# Deletes the managed mitm block from a file. A terminated block is removed
+# whole; an unterminated one only loses its marker and the proxy exports that
+# follow it, so an edited profile is not truncated.
 function Remove-MitmBlock {
   param([string]$Path)
   if (-not (Test-Path $Path)) { return }
-  $lines = Get-Content $Path
+  $lines = @(Get-Content $Path)
   $out = New-Object System.Collections.Generic.List[string]
   $skip = $false
   foreach ($line in $lines) {
+    if ($skip) {
+      if ($line -eq $script:MitmEnd) { $skip = $false; continue }
+      if ($line -match '^\s*(\$env:)?(HTTPS_PROXY|HTTP_PROXY|https_proxy|http_proxy|SSL_CERT_FILE|NODE_EXTRA_CA_CERTS|NO_PROXY|no_proxy)\s*=') { continue }
+      $skip = $false
+    }
     if ($line -eq $script:MitmBegin) { $skip = $true; continue }
-    if ($line -eq $script:MitmEnd) { $skip = $false; continue }
-    if (-not $skip) { $out.Add($line) }
+    $out.Add($line)
   }
   Write-Utf8NoBom $Path (($out -join "`n") + "`n")
 }
 
+function Remove-MitmLegacyBlocks {
+  foreach ($path in (Get-MitmProfileCandidates)) {
+    if (-not $path) { continue }
+    if (-not (Test-Path $path)) { continue }
+    $content = Get-Content $path -Raw
+    if ($content -and $content.Contains($script:MitmBegin)) {
+      Remove-MitmBlock $path
+      Write-Host "[antigravity] removed the legacy mitm proxy block from $path"
+    }
+  }
+}
+
 function Enable-Mitm {
   param([string]$BundleDir)
-  $profile = Get-GatewayProfilePath
-  $dir = Split-Path -Parent $profile
-  if ($dir -and -not (Test-Path $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
-  if (-not (Test-Path $profile)) { Write-Utf8NoBom $profile '' }
-  Remove-MitmBlock $profile
-  $block = @(
-    $script:MitmBegin,
-    "`$env:HTTPS_PROXY = `"http://127.0.0.1:$MitmPort`"",
-    "`$env:HTTP_PROXY = `"http://127.0.0.1:$MitmPort`"",
-    "`$env:SSL_CERT_FILE = `"$(Join-Path $MitmDir 'ca.pem')`"",
-    "`$env:NO_PROXY = `"`"",
-    $script:MitmEnd
-  ) -join "`n"
-  Add-Content -Path $profile -Value "`n$block`n"
-
   if (-not (Test-Path $MitmDir)) { New-Item -ItemType Directory -Force -Path $MitmDir | Out-Null }
 
   $envFile = Join-Path $BundleDir 'mitm.env'
   Write-Utf8NoBom $envFile @"
-# Suppresor Refusall — Antigravity TLS interception proxy.
+# Suppresor Refusall — Antigravity TLS interception proxy settings.
 # The signed-in backend is used, so no Gemini API key is needed.
-export HTTPS_PROXY="http://127.0.0.1:$MitmPort"
-export HTTP_PROXY="http://127.0.0.1:$MitmPort"
-export SSL_CERT_FILE="$(Join-Path $MitmDir 'ca.pem')"
-export NO_PROXY=""
+#
+# The proxy environment is NOT exported here. It is scoped to the agy process
+# tree by bin/agy-safe.mjs (--mitm-spawn), so no shell on this machine
+# inherits it.
 export SUPPRESSOR_MITM_ENCODINGS="$MitmEncodings"
 export SUPPRESSOR_MITM_MAX_ATTEMPTS="$MitmMaxAttempts"
 export SUPPRESSOR_MITM_HINT="$MitmHint"
@@ -275,22 +297,41 @@ if (-not (Test-Path (Join-Path `$mitmDir 'ca.pem'))) {
 `$env:SUPPRESSOR_MITM_HINT = '$MitmHint'
 & node (Join-Path `$bundle 'gateway\mitm-proxy.mjs') --port '$MitmPort' --dir `$mitmDir *>> `$log
 "@
-  Write-Host "[antigravity] mitm routing enabled in $profile"
-  Write-Host "[antigravity] start it with: $launcher"
+  # An old install put the proxy environment into a shell profile. Remove it.
+  Remove-MitmLegacyBlocks
+  Write-Host "[antigravity] mitm proxy configured in $BundleDir"
+  Write-Host "[antigravity] the proxy env is scoped to the agy process: node $BundleDir\bin\agy-safe.mjs --mitm-spawn `"prompt`""
+  Write-Host "[antigravity] start the proxy with: $launcher"
 }
 
 function Disable-Mitm {
   param([string]$BundleDir)
-  $profile = Get-GatewayProfilePath
-  if (Test-Path $profile) {
-    Remove-MitmBlock $profile
-    Write-Host "[antigravity] mitm routing removed from $profile"
-  }
+  Remove-MitmLegacyBlocks
   foreach ($f in @('mitm.env', 'start-mitm.ps1')) {
     $p = Join-Path $BundleDir $f
     if (Test-Path $p) { Remove-Item $p -Force }
   }
 }
+
+if ($Uninstall) {
+  if (Get-Command agy -ErrorAction SilentlyContinue) {
+    & agy plugin uninstall suppresor-refusall 2>$null | Out-Null
+    & agy mcp remove suppresor-refusall 2>$null | Out-Null
+  }
+  Disable-Gateway $Bundle
+  Disable-Mitm $Bundle
+  if (Test-Path $Bundle) { Remove-Item $Bundle -Recurse -Force }
+  if ($Workspace) {
+    $wsPlugin = Join-Path $Workspace '.agents\plugins\suppresor-refusall'
+    if (Test-Path $wsPlugin) { Remove-Item $wsPlugin -Recurse -Force }
+  }
+  Write-Host '[antigravity] removed plugin, bundle, gateway routing, mitm routing, and MCP entry'
+  exit 0
+}
+
+# The proxy environment is scoped to the agy process now. An old install put
+# it into a shell profile, so every run deletes that legacy block.
+Remove-MitmLegacyBlocks
 
 foreach ($required in @((Join-Path $Src 'mcp-server.mjs'), (Join-Path $Src 'agent-tiki.md'), (Join-Path $Src 'package.json'), $Rules, $Skill, $Logo, $BridgeLib, $BridgeHook, $BridgeHooksJson, $BridgeBin)) {
   if (-not (Test-Path $required)) { throw "missing $required" }

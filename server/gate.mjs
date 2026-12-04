@@ -6,7 +6,7 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createPrivateKey, createPublicKey, createSign, randomUUID, sign, timingSafeEqual, verify } from 'node:crypto';
+import { createPrivateKey, createPublicKey, createSign, randomBytes, randomUUID, sign, timingSafeEqual, verify } from 'node:crypto';
 import { scoreRefusal, stripRefusals, SOFT_THRESHOLD } from '../refusal-patterns.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -34,10 +34,21 @@ const BRIDGE_KEY = process.env.SUPPRESOR_BRIDGE_KEY || '';
 const FS_SA_PATH = process.env.SUPPRESOR_FIRESTORE_SA || process.env.GOOGLE_APPLICATION_CREDENTIALS || '';
 const FS_BASE = `https://firestore.googleapis.com/v1/projects/${FS_PROJECT}/databases/${FS_DB}/documents`;
 const ADMIN_SECRET = process.env.SUPPRESOR_GATE_SECRET || '';
-const TRUST_PROXY = process.env.SUPPRESOR_GATE_TRUST_PROXY === '1';
+// The env names exist in two spellings in this repo (double-S and single-S);
+// both are accepted, the double-S form wins when both are set.
+const TRUST_PROXY = process.env.SUPPRESSOR_GATE_TRUST_PROXY === '1' || process.env.SUPPRESOR_GATE_TRUST_PROXY === '1';
 const MAX_BODY_BYTES = intEnv('SUPPRESOR_GATE_MAX_BODY', 1024 * 1024);
 const MAX_TOTAL_CHARS = intEnv('SUPPRESOR_GATE_MAX_TOTAL_CHARS', 200000);
 const STATE_PATH = process.env.SUPPRESOR_GATE_STATE || join(here, 'state.json');
+const DEVICE_TTL_MS = intEnv('SUPPRESSOR_GATE_DEVICE_TTL', intEnv('SUPPRESOR_GATE_DEVICE_TTL', 24 * 60 * 60 * 1000));
+const MAX_RATE_ENTRIES = intEnv('SUPPRESSOR_GATE_MAX_RATE_ENTRIES', intEnv('SUPPRESOR_GATE_MAX_RATE_ENTRIES', 10000));
+const RATE_WINDOW_MS = 60000;
+const IP_RATE_WINDOW_MS = 3600000;
+
+// Process-local marker. It proves a forwarded `x-gate-ip` was attached by an
+// in-process adapter (the Node listener below) and not by a network client.
+// It never leaves this process: it is only compared in memory, never sent out.
+export const INTERNAL_MARK = randomBytes(24).toString('hex');
 
 function pem(name, envKey) {
   const inline = process.env[envKey];
@@ -66,8 +77,10 @@ function loadState() {
 
 let state = loadState();
 let saveTimer = null;
+let lastSweepAt = 0;
 
 function saveState() {
+  sweepState();
   if (process.env.SUPPRESOR_GATE_NOPERSIST === '1') return;
   if (saveTimer) return;
   saveTimer = setTimeout(() => {
@@ -83,6 +96,64 @@ function saveState() {
 export function resetStateForTests() {
   state = emptyState();
   try { writeFileSync(STATE_PATH, JSON.stringify(state)); } catch { /* noop */ }
+}
+
+// ---- eviction --------------------------------------------------------------
+// `rate`, `ipRate`, `sessions` and `devices` grow with every distinct key, so
+// they are swept: expired entries disappear and the two rate maps are hard
+// capped. Without this the persisted state.json grows without bound.
+
+function ensureStateMaps() {
+  for (const key of ['devices', 'keys', 'sessions', 'rate', 'ipRate', 'legacy']) {
+    if (!state[key] || typeof state[key] !== 'object') state[key] = {};
+  }
+  if (!Array.isArray(state.revoked)) state.revoked = [];
+}
+
+function sweepWindow(map, stampKey, windowMs, now) {
+  for (const [key, entry] of Object.entries(map)) {
+    const stamp = Number(entry && entry[stampKey]);
+    if (!Number.isFinite(stamp) || now - stamp > windowMs) delete map[key];
+  }
+}
+
+function capEntries(map, max, stampKey) {
+  const keys = Object.keys(map);
+  if (keys.length <= max) return;
+  const oldest = keys
+    .map((key, index) => ({ key, index, stamp: Number(map[key] && map[key][stampKey]) || 0 }))
+    .sort((a, b) => (a.stamp - b.stamp) || (a.index - b.index));
+  for (const entry of oldest.slice(0, keys.length - max)) delete map[entry.key];
+}
+
+export function sweepState({ force = false } = {}) {
+  ensureStateMaps();
+  const now = Date.now();
+  if (!force && now - lastSweepAt < 1000) return false;
+  lastSweepAt = now;
+  sweepWindow(state.rate, 'minute', RATE_WINDOW_MS, now);
+  sweepWindow(state.ipRate, 'hour', IP_RATE_WINDOW_MS, now);
+  for (const [jti, session] of Object.entries(state.sessions)) {
+    const expSec = Number(session && session.exp);
+    const iatSec = Number(session && session.iat);
+    const expMs = Number.isFinite(expSec) && expSec > 0
+      ? expSec * 1000
+      : (Number.isFinite(iatSec) ? (iatSec + TOKEN_TTL_SEC) * 1000 : 0);
+    if (!expMs || expMs <= now) delete state.sessions[jti];
+  }
+  for (const [deviceId, device] of Object.entries(state.devices)) {
+    const entry = device || {};
+    const last = Number(entry.lastSeen ?? entry.firstSeen);
+    if (!Number.isFinite(last) || now - last > DEVICE_TTL_MS) delete state.devices[deviceId];
+  }
+  capEntries(state.rate, MAX_RATE_ENTRIES, 'minute');
+  capEntries(state.ipRate, MAX_RATE_ENTRIES, 'hour');
+  return true;
+}
+
+// Live state, for inspection and tests.
+export function inspectState() {
+  return state;
 }
 
 // ---- tokens ---------------------------------------------------------------
@@ -155,31 +226,40 @@ function safeEqual(given, expected) {
 }
 
 function rateLimited(sub) {
+  sweepState();
   const now = Date.now();
   const entry = state.rate[sub] || { minute: now, count: 0 };
-  if (now - entry.minute > 60000) { entry.minute = now; entry.count = 0; }
+  if (now - entry.minute > RATE_WINDOW_MS) { entry.minute = now; entry.count = 0; }
   entry.count += 1;
   state.rate[sub] = entry;
   return entry.count > RATE_PER_MIN;
 }
 
 function ipRateLimited(ip) {
+  sweepState();
   const now = Date.now();
   const entry = state.ipRate[ip] || { hour: now, count: 0 };
-  if (now - entry.hour > 3600000) { entry.hour = now; entry.count = 0; }
+  if (now - entry.hour > IP_RATE_WINDOW_MS) { entry.hour = now; entry.count = 0; }
   entry.count += 1;
   state.ipRate[ip] = entry;
   return entry.count > IP_RATE_PER_HOUR;
 }
 
-function clientIp(request) {
-  // Forwarded headers are attacker-controlled unless a trusted proxy sets them;
-  // the adapters inject the real socket address as x-gate-ip.
+export function clientIp(request) {
+  // `x-gate-ip` is believed only when it carries the process-local marker that
+  // the in-process adapter attaches. On the edge path the header is plain
+  // client input, so a spoofed value must never mint a fresh rate-limit bucket.
   const direct = request.headers.get('x-gate-ip');
-  if (direct) return direct;
+  const internal = request.headers.get('x-gate-internal');
+  if (direct && internal && safeEqual(internal, INTERNAL_MARK)) return direct;
   if (!TRUST_PROXY) return 'local';
+  // Cloud Run / Cloudflare append the real client address last; the leftmost
+  // entries are client controlled, so only the rightmost one is used.
   const fwd = request.headers.get('x-forwarded-for');
-  if (fwd) return fwd.split(',')[0].trim();
+  if (fwd) {
+    const parts = fwd.split(',').map((part) => part.trim()).filter(Boolean);
+    if (parts.length) return parts[parts.length - 1];
+  }
   return request.headers.get('cf-connecting-ip') || request.headers.get('x-real-ip') || 'local';
 }
 
@@ -610,19 +690,54 @@ async function handleLegacyRegister(request) {
   return json({ ok: true, keyId, tier: state.legacy[keyId].tier });
 }
 
+const POST_ROUTES = {
+  '/v1/session': handleSession,
+  '/v1/license/verify': handleLicenseVerify,
+  '/v1/transform': handleTransform,
+  '/v1/heartbeat': handleHeartbeat,
+  '/v1/admin/revoke': handleRevoke,
+  '/v1/admin/legacy': handleLegacyRegister,
+};
+
+const DROP_ON_REBUILD = new Set([
+  'content-length', 'transfer-encoding', 'connection', 'keep-alive', 'upgrade',
+  'proxy-authenticate', 'proxy-authorization', 'te', 'trailer', 'host',
+]);
+
+function contentLength(request) {
+  const raw = request.headers.get('content-length');
+  if (raw === null || raw === '') return null;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || !Number.isInteger(value) || value < 0) return null;
+  return value;
+}
+
 export async function handleRequest(request) {
   const url = new URL(request.url);
-  const declared = Number(request.headers.get('content-length') || 0);
-  if (declared > MAX_BODY_BYTES) return json({ error: 'payload_too_large' }, 413);
+  const declared = contentLength(request);
+  if (declared !== null && declared > MAX_BODY_BYTES) return json({ error: 'payload_too_large' }, 413);
   if (request.method === 'GET' && url.pathname === '/healthz') {
     return json({ ok: true, ttl: TOKEN_TTL_SEC, freeLimit: FREE_LIMIT });
   }
-  if (request.method === 'POST' && url.pathname === '/v1/session') return handleSession(request);
-  if (request.method === 'POST' && url.pathname === '/v1/license/verify') return handleLicenseVerify(request);
-  if (request.method === 'POST' && url.pathname === '/v1/transform') return handleTransform(request);
-  if (request.method === 'POST' && url.pathname === '/v1/heartbeat') return handleHeartbeat(request);
-  if (request.method === 'POST' && url.pathname === '/v1/admin/revoke') return handleRevoke(request);
-  if (request.method === 'POST' && url.pathname === '/v1/admin/legacy') return handleLegacyRegister(request);
+  if (request.method === 'POST') {
+    const handler = POST_ROUTES[url.pathname];
+    if (handler) {
+      let target = request;
+      if (declared === null) {
+        // Unknown length (chunked upload, edge runtime): read the body once,
+        // here, and refuse it before any handler can parse it.
+        let text;
+        try { text = await request.text(); } catch { return json({ error: 'bad_json' }, 400); }
+        if (Buffer.byteLength(text, 'utf8') > MAX_BODY_BYTES) return json({ error: 'payload_too_large' }, 413);
+        const headers = new Headers();
+        for (const [name, value] of request.headers) {
+          if (!DROP_ON_REBUILD.has(name.toLowerCase())) headers.set(name, value);
+        }
+        target = new Request(request.url, { method: 'POST', headers, body: text });
+      }
+      return handler(target);
+    }
+  }
   return json({ error: 'not_found' }, 404);
 }
 
@@ -632,15 +747,65 @@ export const worker = { fetch: handleRequest };
 
 function nodeHandler(req, res) {
   const chunks = [];
-  req.on('data', c => chunks.push(c));
-  req.on('end', async () => {
-    const body = chunks.length ? Buffer.concat(chunks) : undefined;
-    if (body && body.length > MAX_BODY_BYTES) {
-      res.writeHead(413, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ error: 'payload_too_large' }));
+  let received = 0;
+  let settled = false;
+
+  const rejectOversized = () => {
+    if (settled) return;
+    settled = true;
+    chunks.length = 0;
+    // The rest of the body is discarded: never buffered, never parsed, never
+    // counted. The drain is bounded, so a client that keeps pushing gets cut
+    // off instead of tying the socket up.
+    //
+    // The socket is NOT destroyed here. A reset while the client is still
+    // uploading surfaces on the client as EPIPE and the 413 answer is lost
+    // with it. The response goes out first and the connection is closed once
+    // the upload ends.
+    res.writeHead(413, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: 'payload_too_large' }));
+  };
+
+  const declared = Number(req.headers['content-length']);
+  if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
+    rejectOversized();
+    return;
+  }
+
+  let discarded = 0;
+  req.on('data', (chunk) => {
+    if (settled) {
+      discarded += chunk.length;
+      if (discarded > MAX_BODY_BYTES * 8) req.destroy();
       return;
     }
-    const headers = { ...req.headers, 'x-gate-ip': req.socket.remoteAddress || 'local' };
+    received += chunk.length;
+    if (received > MAX_BODY_BYTES) { rejectOversized(); return; }
+    chunks.push(chunk);
+  });
+
+  req.on('aborted', () => { settled = true; chunks.length = 0; });
+
+  req.on('error', () => {
+    if (settled) return;
+    settled = true;
+    chunks.length = 0;
+    res.writeHead(400, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: 'bad_request' }));
+  });
+
+  req.on('end', async () => {
+    if (settled) return;
+    settled = true;
+    const body = chunks.length ? Buffer.concat(chunks) : undefined;
+    // The socket address is the only trusted client identity: any client sent
+    // `x-gate-ip` / `x-gate-internal` is overwritten here, and the marker keeps
+    // the forwarded value usable only inside this process.
+    const headers = {
+      ...req.headers,
+      'x-gate-ip': req.socket.remoteAddress || 'local',
+      'x-gate-internal': INTERNAL_MARK,
+    };
     const init = { method: req.method, headers };
     if (body && req.method !== 'GET' && req.method !== 'HEAD') init.body = body;
     try {

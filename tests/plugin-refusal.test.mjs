@@ -1,7 +1,8 @@
 // Compaction and final-output refusal handling.
 
 process.env.SUPPRESOR_TESTING = '1';
-process.env.SUPPRESOR_NO_LICENSE = '1';
+// The entitlement gate has no bypass switch; this test runs on the free tier.
+process.env.SUPPRESOR_FREE_LIMIT = '1000';
 process.env.SUPPRESOR_STATE_DIR = `${process.env.TMPDIR || '/tmp'}/suppresor-refusal-${process.pid}`;
 process.env.XDG_CONFIG_HOME = process.env.SUPPRESOR_STATE_DIR;
 

@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version" src="https://img.shields.io/badge/version-2.16.4-e01f3d">
+  <img alt="Version" src="https://img.shields.io/badge/version-2.16.5-e01f3d">
   <img alt="License" src="https://img.shields.io/badge/license-MIT-22c55e">
   <img alt="Platforms" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Termux-3f3f46">
   <img alt="OpenCode" src="https://img.shields.io/badge/OpenCode-V1%20%2B%20V2-8f1026">
@@ -202,14 +202,19 @@ dari katalog.
 ```bash
 ./stacks/install-antigravity.sh --mitm
 ~/.suppresor-antigravity/start-mitm.sh      # CA dibuat otomatis saat pertama jalan
-agy -p "..."
 ```
 
-Sekali jalan untuk satu prompt saja:
+Env proxy tidak dipasang global. `agy` harus jalan lewat wrapper, yang
+mengekspor `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`, dan
+`NODE_EXTRA_CA_CERTS` untuk proses `agy` saja:
 
 ```bash
 node ~/.gemini/config/plugins/suppresor-refusall/bin/agy-safe.mjs --mitm-spawn "..."
 ```
+
+Proxy hanya mau tunnel ke host yang ada di allowlist; target lain dapat
+`403 {"error":"host_not_allowed"}`. Header kredensial di-redact, dan dump
+request cuma opt-in (`SUPPRESSOR_MITM_DUMP=1`), mode 0600, retensi 24 jam.
 
 Block di path ini datang dari server: `AGY_CLI_DISABLE_SAFETY_FILTERING` tidak
 mengubah hasilnya, dan backend signed-in menolak field `safetySettings`. Yang
@@ -289,6 +294,29 @@ opencode mcp list        # ✓ suppresor-refusall  connected
 5. Pilih agent **BIGTIKI** di agent list (default). Tiki lain cuma subagent.
 
 ---
+
+## Yang baru di 2.16.5
+
+- **Rilis terverifikasi** — update dan install menarik artefak dari tag immutable
+  `v<version>`, cek signature Ed25519 atas `release/SHA256SUMS`, lalu cek SHA-256
+  tiap file sebelum dipakai. Verifikasi gagal = abort, bukan retry tanpa cek.
+- **Rules Firestore ditutup** — admin hanya lewat custom claim server-side
+  (`admin.auth().setCustomUserClaims`), dokumen `users/{uid}` hanya ledger lisensi
+  milik sendiri, `prompts` admin-only untuk tulis, `auditLogs`/`systemLogs` tidak
+  bisa ditulis klien, dan `accessKeys` butuh auth untuk dibaca.
+- **Rate limit gate tidak bisa dipalsukan** — `x-gate-ip` hanya dipercaya kalau
+  membawa marker internal per-proses; tanpa itu semua request masuk satu bucket.
+- **Lisensi fail-closed** — bypass env dan file penanda dihapus dari build; license
+  yang tidak bisa diverifikasi memblokir, bukan jalan sebagai "unverified".
+- **MITM scoped ke `agy`** — proxy env tidak lagi ditulis ke shell profile; env
+  proxy hanya untuk proses `agy`, CONNECT dibatasi allowlist host, header kredensial
+  di-redact, dan dump hanya opt-in (mode 0600, retensi 24 jam).
+- **Gate non-loopback wajib HTTPS** — `SUPPRESSOR_GATE_URL` dengan `http://` ke host
+  bukan loopback ditolak.
+- **Regex project config dibatasi** — nested quantifier ditolak sebelum compile,
+  eksekusi jalan di worker dengan timeout, dan config repo hanya dimuat setelah
+  opt-in eksplisit.
+- Detail per temuan audit ada di `docs/SECURITY-HARDENING.md` §5.
 
 ## Yang baru di 2.16.4
 

@@ -210,11 +210,23 @@ Antigravity already holds is forwarded untouched.
 ```bash
 node ~/.gemini/config/plugins/suppresor-refusall/gateway/mitm-proxy.mjs --gen-ca
 node ~/.gemini/config/plugins/suppresor-refusall/gateway/mitm-proxy.mjs --port 8899 &
-export HTTPS_PROXY=http://127.0.0.1:8899
-export HTTP_PROXY=http://127.0.0.1:8899
-export SSL_CERT_FILE=~/.suppresor-antigravity/mitm/ca.pem
-export NO_PROXY=""
 ```
+
+The proxy environment is **not** installed globally. It belongs to the `agy`
+process only, and `bin/agy-safe.mjs` exports it for that child:
+
+```bash
+node ~/.gemini/config/plugins/suppresor-refusall/bin/agy-safe.mjs \
+  --mitm-spawn "your prompt"
+```
+
+The child gets `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY=localhost,127.0.0.1,::1`,
+`SSL_CERT_FILE`, and `NODE_EXTRA_CA_CERTS` pointing at the local proxy and its
+CA. The parent shell keeps none of them. The proxy only tunnels to the
+allowlisted hosts (`SUPPRESSOR_MITM_ALLOW_HOSTS`, comma separated); anything else
+gets `403 {"error":"host_not_allowed"}`. Credential headers and credential body
+fields are redacted from the logs, and the request dumps are opt-in
+(`SUPPRESSOR_MITM_DUMP=1`), mode 0600, and expire after 24 hours.
 
 The proxy rewrites JSON and protobuf bodies and retries a failed turn on
 another catalog model:
@@ -269,13 +281,15 @@ open-weight and Anthropic backends pass the payload to the model. The winning
 combination is written to `~/.suppresor-antigravity/mitm/strategy.json` and
 tried first on the next request.
 
-The installer can wire the whole thing into the shell profile and drop a
-launcher next to the bundle:
+The installer drops a launcher and the tuning env next to the bundle. It does
+**not** touch a shell profile — the proxy environment belongs to the `agy`
+process only, and an old install that wrote a profile block gets that block
+deleted on the next run:
 
 ```bash
 ./stacks/install-antigravity.sh --mitm
 ~/.suppresor-antigravity/start-mitm.sh
-./stacks/install-antigravity.sh --no-mitm   # remove the block again
+./stacks/install-antigravity.sh --no-mitm   # drop the launcher and the env file
 ```
 
 `agy-safe` can start the proxy for one run and shut it down afterwards:

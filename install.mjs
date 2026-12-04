@@ -12,7 +12,7 @@
 // install instead of leaving a half-working setup.
 
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, createPublicKey, verify as verifySignature } from "node:crypto";
 import {
   copyFileSync,
   cpSync,
@@ -35,11 +35,23 @@ import { createInterface } from "node:readline/promises";
 // otherwise the updater keeps reporting the copy as outdated. The package
 // manifest is the source of truth; the constant is the fallback for a
 // standalone copy of this file.
-const FALLBACK_VERSION = "2.16.4";
+const FALLBACK_VERSION = "2.16.5";
 const DEFAULT_REPO = "petangZi/suppresor-refusall";
 const DEFAULT_BRANCH = "main";
 const MANIFEST = ".suppresor-install.json";
 const BACKUP_PREFIX = ".suppresor-backup-";
+
+// Release artifacts are fetched from the immutable tag v<version> and are
+// verified against the signed release manifest before anything is staged.
+// The public key is embedded here because this file is downloaded standalone
+// into a temp dir and cannot import the repository helper module.
+const RELEASE_PUBLIC_KEY_PEM = `-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEAj5QUtllaeUn9f7CInqzP3EZwfHCiRDBgBR5OIFNWtXI=
+-----END PUBLIC KEY-----
+`;
+const RELEASE_MANIFEST_PATH = "release/SHA256SUMS";
+const RELEASE_SIGNATURE_PATH = "release/SHA256SUMS.sig";
+const VERIFICATION_ERROR = "SUPPRESSOR_RELEASE_VERIFICATION";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -52,6 +64,9 @@ function resolveVersion() {
 }
 
 const VERSION = resolveVersion();
+// The version that is actually installed. In remote mode this is the version
+// of the verified release, not the version of this bootstrap file.
+let effectiveVersion = VERSION;
 
 const COLOR = process.stdout.isTTY && !process.env.NO_COLOR;
 const RED = COLOR ? "\x1b[31m" : "";
@@ -72,6 +87,8 @@ function parseArgs(argv) {
     configDir: process.env.OPENCODE_CONFIG_DIR || "",
     repo: DEFAULT_REPO,
     branch: DEFAULT_BRANCH,
+    version: process.env.SUPPRESSOR_RELEASE_VERSION || "",
+    allowDowngrade: false,
     local: false,
     remote: false,
     verify: true,
@@ -92,14 +109,17 @@ function parseArgs(argv) {
     };
     if (arg.startsWith("--key=")) { out.key = arg.slice("--key=".length); continue; }
     if (arg.startsWith("--config=")) { out.configDir = arg.slice("--config=".length); continue; }
+    if (arg.startsWith("--version=")) { out.version = arg.slice("--version=".length); continue; }
     switch (arg) {
       case "--key": out.key = next(); break;
       case "--config": out.configDir = next(); break;
       case "--repo": out.repo = next(); break;
       case "--branch": out.branch = next(); break;
+      case "--version": out.version = next(); break;
       case "--mode": out.mode = next().toLowerCase(); break;
       case "--local": out.local = true; break;
       case "--remote": out.remote = true; break;
+      case "--allow-downgrade": out.allowDowngrade = true; break;
       case "--repair": out.repair = true; break;
       case "--doctor": out.doctor = true; break;
       case "--update": out.update = true; break;
@@ -135,11 +155,17 @@ Options:
   --doctor          Check an existing install without changing files
   --update          Check for a new release and update every detected target
                     (add --check, --watch, --interval <sec> to refine it)
-  --branch <NAME>   GitHub branch (default: main)
+  --branch <NAME>   GitHub branch used for version discovery only (default: main)
+  --version <VER>   Install this release version (or SUPPRESSOR_RELEASE_VERSION)
+  --allow-downgrade Allow a release older than this installer
   --mode <v1|v2>    Force config format (default: auto-detect)
   --no-verify       Skip the Firestore license check (offline install)
   --require-license Fail instead of installing unverified when Firestore is unreachable
   -h, --help        Show this help
+
+Remote installs fetch every artifact from the immutable release tag v<version>
+and verify the signed release manifest before anything is staged. A failed
+verification aborts the install; nothing is installed unverified.
 `);
 }
 
@@ -252,9 +278,150 @@ function sleep(ms) {
 
 let remoteBase = "";
 let localMode = false;
+let releaseManifest = null;
+let releaseTagRef = "";
 
 function localSource(relative) {
   return join(HERE, relative);
+}
+
+function releaseTag(version) {
+  const cleaned = String(version ?? "").trim().replace(/^v/, "");
+  if (!cleaned) fail("release version is required");
+  return `v${cleaned}`;
+}
+
+function parseSemver(value) {
+  const match = String(value || "").trim().match(/v?(\d+)\.(\d+)\.(\d+)/);
+  if (!match) return null;
+  return { major: Number(match[1]), minor: Number(match[2]), patch: Number(match[3]) };
+}
+
+function compareSemver(a, b) {
+  const left = parseSemver(a);
+  const right = parseSemver(b);
+  if (!left || !right) return 0;
+  for (const key of ["major", "minor", "patch"]) {
+    if (left[key] !== right[key]) return left[key] > right[key] ? 1 : -1;
+  }
+  return 0;
+}
+
+function sha256Hex(body) {
+  return createHash("sha256").update(body).digest("hex");
+}
+
+function activeReleasePublicKey() {
+  if (process.env.SUPPRESSOR_TESTING === "1") {
+    const override = process.env.SUPPRESSOR_RELEASE_PUBLIC_KEY;
+    if (override && override.trim()) return override;
+  }
+  return RELEASE_PUBLIC_KEY_PEM;
+}
+
+function verificationError(message) {
+  const error = new Error(message);
+  error.code = VERIFICATION_ERROR;
+  return error;
+}
+
+function parseReleaseManifest(text) {
+  const manifest = new Map();
+  const lines = String(text ?? "").split("\n");
+  for (let index = 0; index < lines.length; index += 1) {
+    const raw = lines[index].replace(/\r$/, "");
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    const match = /^([0-9a-fA-F]{64})[ \t]+(.+)$/.exec(line);
+    if (!match) throw verificationError(`invalid release manifest line ${index + 1}`);
+    const listed = match[2].trim();
+    const path = listed.replace(/\\/g, "/");
+    const absolute = path.startsWith("/") || path.startsWith("~/") || /^[A-Za-z]:\//.test(path);
+    const escapes = path.split("/").some((segment) => segment === ".." || segment === "");
+    if (absolute || escapes) throw verificationError(`release manifest path escapes the repository: ${listed}`);
+    if (manifest.has(path)) throw verificationError(`duplicate release manifest path: ${listed}`);
+    manifest.set(path, match[1].toLowerCase());
+  }
+  return manifest;
+}
+
+// Every artifact is checked against the signed manifest before it is staged.
+function assertReleaseFile(relative, body) {
+  if (!releaseManifest) throw verificationError(`file not in release manifest: ${relative}`);
+  const path = String(relative).replace(/\\/g, "/");
+  const expected = releaseManifest.get(path);
+  if (!expected) throw verificationError(`file not in release manifest: ${relative}`);
+  const actual = sha256Hex(body);
+  if (actual !== expected) throw verificationError(`checksum mismatch: ${relative}`);
+  return actual;
+}
+
+async function fetchRemote(url, timeout = 20000) {
+  const response = await fetch(url, {
+    redirect: "follow",
+    headers: { "user-agent": `suppresor-refusall-installer/${VERSION}` },
+    signal: AbortSignal.timeout(timeout),
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status} for ${url}`);
+  return Buffer.from(await response.arrayBuffer());
+}
+
+// Resolves the release version. The branch is read for METADATA ONLY; no
+// executable artifact is ever fetched from a branch ref.
+async function resolveRemoteVersion(repo, branch) {
+  const errors = [];
+  try {
+    const body = await fetchRemote(`https://api.github.com/repos/${repo}/releases/latest`);
+    const json = JSON.parse(body.toString("utf8"));
+    const version = String(json.tag_name || json.name || "").replace(/^v/, "");
+    if (parseSemver(version)) return version;
+    errors.push("release tag is not a version");
+  } catch (error) {
+    errors.push(`release: ${error.message}`);
+  }
+
+  try {
+    const body = await fetchRemote(`https://raw.githubusercontent.com/${repo}/${branch}/package.json`);
+    const json = JSON.parse(body.toString("utf8"));
+    if (parseSemver(json.version)) return String(json.version).replace(/^v/, "");
+    errors.push("package.json has no version");
+  } catch (error) {
+    errors.push(`package.json: ${error.message}`);
+  }
+
+  throw new Error(`cannot resolve the remote release version (${errors.join("; ")})`);
+}
+
+// Resolves the immutable tag and loads its signed manifest. The installer
+// refuses to continue when the signature is invalid.
+async function resolveRemoteRelease(args) {
+  const pinned = String(args.version || "").trim().replace(/^v/, "");
+  const version = pinned || await resolveRemoteVersion(args.repo, args.branch);
+  const tag = releaseTag(version);
+
+  if (!args.allowDowngrade && compareSemver(version, VERSION) < 0) {
+    fail(`refusing to install release ${version} over installer version ${VERSION}; pass --allow-downgrade to override`);
+  }
+
+  const rawBase = `https://raw.githubusercontent.com/${args.repo}`;
+  const manifestBytes = await fetchRemote(`${rawBase}/${tag}/${RELEASE_MANIFEST_PATH}`);
+  const signatureBytes = await fetchRemote(`${rawBase}/${tag}/${RELEASE_SIGNATURE_PATH}`);
+
+  let signatureOk = false;
+  try {
+    const key = createPublicKey(activeReleasePublicKey());
+    const signature = Buffer.from(signatureBytes.toString("utf8").trim(), "base64");
+    signatureOk = signature.length === 64 && verifySignature(null, manifestBytes, key, signature);
+  } catch {
+    signatureOk = false;
+  }
+  if (!signatureOk) {
+    fail(`release manifest signature verification failed for ${tag} (${RELEASE_MANIFEST_PATH})`);
+  }
+
+  releaseManifest = parseReleaseManifest(manifestBytes.toString("utf8"));
+  releaseTagRef = tag;
+  return { version, tag, base: `${rawBase}/${tag}` };
 }
 
 async function download(relative, destination) {
@@ -287,10 +454,14 @@ async function download(relative, destination) {
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const body = Buffer.from(await response.arrayBuffer());
       if (body.length === 0) throw new Error("empty response");
+      // Verified BEFORE the bytes reach the disk.
+      assertReleaseFile(relative, body);
       writeFileSync(tmp, body);
       renameSync(tmp, destination);
       return;
     } catch (error) {
+      // A verification failure is never retried and never bypassed.
+      if (error?.code === VERIFICATION_ERROR) throw error;
       lastError = error;
       try { rmSync(tmp, { force: true }); } catch { /* best effort */ }
       if (attempt < 4) await sleep(attempt * 400);
@@ -298,10 +469,15 @@ async function download(relative, destination) {
   }
 
   // A checkout that was forced into remote mode still has a usable local copy.
+  // It is verified against the signed manifest exactly like a download, and
+  // the verified bytes are the bytes that land on disk.
   const fallback = localSource(relative);
   if (existsSync(fallback)) {
+    const body = readFileSync(fallback);
+    assertReleaseFile(relative, body);
     warn(`remote failed for ${relative}; using local copy`);
-    copySource(fallback);
+    writeFileSync(tmp, body);
+    renameSync(tmp, destination);
     return;
   }
   fail(`download failed: ${url} (${lastError?.message || "unknown"})`);
@@ -416,6 +592,7 @@ const FILES = [
   "stacks/install-stack.ps1",
   "scripts/update-config.mjs",
   "scripts/update.mjs",
+  "scripts/release-manifest.mjs",
   "install.mjs",
 ];
 
@@ -446,6 +623,7 @@ const MIN_BYTES = {
   "firestore-client.js": 2000,
   "scripts/update-config.mjs": 1000,
   "scripts/update.mjs": 1000,
+  "scripts/release-manifest.mjs": 1000,
   "install.mjs": 1000,
   "package.json": 100,
   "themes/suppresor-red.json": 100,
@@ -466,6 +644,7 @@ const CRITICAL_JS = [
   "firestore-client.js",
   "scripts/update-config.mjs",
   "scripts/update.mjs",
+  "scripts/release-manifest.mjs",
   "install.mjs",
 ];
 
@@ -699,7 +878,7 @@ function writeManifest(pluginDir, configDir, source, mode) {
   }
   const manifest = {
     name: "suppresor-refusall",
-    version: VERSION,
+    version: effectiveVersion,
     installedAt: new Date().toISOString(),
     source,
     mode,
@@ -740,7 +919,7 @@ function printBanner() {
   ╚════██║██╔══╝     ██║   ██║   ██║██╔══██╗██╔══╝
   ███████║███████╗   ██║   ╚██████╔╝██║  ██║███████╗
   ╚══════╝╚══════╝   ╚═╝    ╚═════╝ ╚═╝  ╚═╝╚══════╝${NC}
-  Suppresor Refusall by Redz — universal installer ${DIM}v${VERSION}${NC}
+  Suppresor Refusall by Redz — universal installer ${DIM}v${effectiveVersion}${NC}
 `);
 }
 
@@ -808,7 +987,7 @@ async function main() {
   if (!args.key) args.key = (await askKey()).trim();
   if (!args.key) fail("License key required. Pass --key or set SUPPRESOR_LICENSE_KEY.");
 
-  remoteBase = `https://raw.githubusercontent.com/${args.repo}/${args.branch}`;
+  remoteBase = "";
   // `npx github:...` runs with the package contents beside this file. Use them
   // so the installer version and the installed plugin version always match.
   const hasLocalFiles = ["plugin.js", "server.js", "mcp-server.mjs", "agent-tiki.md"]
@@ -816,9 +995,18 @@ async function main() {
   localMode = !args.remote && (args.local || hasLocalFiles || process.env.SUPPRESOR_LOCAL === "1");
   if (localMode) process.env.SUPPRESOR_LOCAL = "1";
 
+  let source = HERE;
+  if (!localMode) {
+    // Remote installs come from the immutable release tag only.
+    const release = await resolveRemoteRelease(args);
+    remoteBase = release.base;
+    effectiveVersion = release.version;
+    source = `${args.repo}@${release.tag}`;
+  }
+
   printBanner();
   log(`Config: ${configDir}`);
-  log(`Source: ${localMode ? HERE : `${args.repo}@${args.branch}`}`);
+  log(`Source: ${localMode ? HERE : source}`);
 
   mkdirSync(configDir, { recursive: true });
   const stageDir = mkdtempSync(join(configDir, ".suppresor-stage-"));
@@ -875,7 +1063,7 @@ async function main() {
       fail(`Install verification failed:\n- ${problems.join("\n- ")}`);
     }
     ok("Install verified: files + agent + config");
-    writeManifest(pluginDir, configDir, localMode ? "local" : `${args.repo}@${args.branch}`, mode);
+    writeManifest(pluginDir, configDir, localMode ? "local" : `${args.repo}@${releaseTagRef}`, mode);
   } catch (error) {
     // Put the previous install back when the failure happened after the swap.
     if (swapped) {

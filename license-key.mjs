@@ -98,19 +98,21 @@ function stateFromResult(key, result) {
   const checkedAt = Date.now();
   if (!result.ok) {
     if (result.unverified) {
+      // Fail closed: an unverifiable license is not a license. The plugin
+      // stays inert until the gate answers or a signed SRK1 key is used.
       return {
-        allowed: true,
-        blocked: false,
+        allowed: false,
+        blocked: true,
         pending: true,
         origin: 'readonly',
-        tier: 'unverified',
+        tier: 'none',
         uses: 0,
-        usesLeft: 9999,
+        usesLeft: 0,
         freeLimit: 0,
         keyRef: key || null,
-        activation: { type: 'firestore', key, id: key || null, tier: 'unverified', exp: null },
+        activation: null,
         checkedAt,
-        message: `license server tidak bisa dibaca — jalan unverified: ${result.reason}`,
+        message: `lisensi tidak bisa diverifikasi — butuh gate online atau key SRK1: ${result.reason}`,
       };
     }
     return {
@@ -153,9 +155,9 @@ function stateFromResult(key, result) {
 
 const PLAN_DAYS = { daily: 1, weekly: 7, monthly: 30, yearly: 365 };
 
-// Transport and policy failures are not proof that a key is invalid. The
-// installer keeps working in unverified mode when the license backend cannot
-// be read, and only a definitive 404 / bad payload blocks the install.
+// Transport and policy failures are not proof that a key is invalid, so they
+// are reported as `unverified` instead of `invalid`. The gate is fail
+// closed either way: an unverified license never grants a tier.
 const UNVERIFIABLE_RE = /PERMISSION_DENIED|Missing or insufficient permissions|UNAVAILABLE|DEADLINE_EXCEEDED|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|fetch failed|network|socket|timeout|HTTP 429|HTTP 5\d\d/i;
 
 export function isUnverifiableError(message) {
@@ -263,7 +265,7 @@ const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(imp
 if (isMain && process.argv[2] === '--verify') {
   const result = await verifyAnyKey(process.argv[3]);
   console.log(JSON.stringify(result));
-  // 0 = valid, 3 = backend unreachable (unverified install is allowed),
-  // 1 = definitively invalid / expired / missing.
+  // 0 = valid, 3 = backend unreachable (license stays unverified and the
+  // caller must fail closed), 1 = definitively invalid / expired / missing.
   process.exit(result.ok ? 0 : result.unverified ? 3 : 1);
 }

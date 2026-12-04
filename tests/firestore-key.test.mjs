@@ -5,7 +5,7 @@ import { evaluateFirestoreKey, isTtkKey, isUnverifiableError } from '../license-
 test('accepts TTK, TIKI, and TKI key prefixes', () => {
   assert.equal(isTtkKey('TTK-20E5-AB7A-2673'), true);
   assert.equal(isTtkKey('TIKI-YEA-39YV-MH4J'), true);
-  assert.equal(isTtkKey('TKI-6-5-7B-642G-542'), true);
+  assert.equal(isTtkKey('TKI-0-0-0-0-TEST'), true);
   assert.equal(isTtkKey('SRK1.abc.def'), false);
 });
 

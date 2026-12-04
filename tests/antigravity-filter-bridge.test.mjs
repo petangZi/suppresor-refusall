@@ -206,12 +206,26 @@ test('installer enables and removes the gateway routing block', { skip }, () => 
   rmSync(dir, { recursive: true, force: true });
 });
 
-test('installer enables and removes the mitm routing block', { skip }, () => {
+test('installer scopes the mitm to the agy process and cleans the legacy block', { skip }, () => {
   const dir = mkdtempSync(join(tmpdir(), 'sr-mitm-'));
   const bundle = join(dir, 'bundle');
   const rc = join(dir, 'rc');
   const mitmDir = join(dir, 'mitm');
   const installer = join(repo, 'stacks', 'install-antigravity.sh');
+
+  // An old install wrote the proxy environment into a shell profile. The
+  // upgrade has to delete that block and never write a new one.
+  writeFileSync(rc, [
+    'export EDITOR=vim',
+    '# >>> suppresor-refusall mitm >>>',
+    'export HTTPS_PROXY="http://127.0.0.1:8899"',
+    'export HTTP_PROXY="http://127.0.0.1:8899"',
+    'export SSL_CERT_FILE="/tmp/ca.pem"',
+    'export NO_PROXY=""',
+    '# <<< suppresor-refusall mitm <<<',
+    'export PS1=\'$ \'',
+    '',
+  ].join('\n'));
 
   const on = spawnSync('bash', [
     installer, '--no-install', '--bundle', bundle, '--mitm',
@@ -220,15 +234,26 @@ test('installer enables and removes the mitm routing block', { skip }, () => {
     cwd: repo,
     encoding: 'utf8',
     timeout: 180000,
-    env: { ...process.env, SUPPRESSOR_GATEWAY_RC: rc, SUPPRESSOR_MITM_DIR: mitmDir },
+    env: {
+      ...process.env,
+      SUPPRESSOR_GATEWAY_RC: rc,
+      SUPPRESSOR_MITM_DIR: mitmDir,
+      SUPPRESSOR_MITM_PROFILE_SCAN: rc,
+    },
   });
   assert.equal(on.status, 0, on.stderr || on.stdout);
 
-  const block = readFileSync(rc, 'utf8');
-  assert.match(block, /HTTPS_PROXY="http:\/\/127\.0\.0\.1:8899"/);
-  assert.match(block, /HTTP_PROXY="http:\/\/127\.0\.0\.1:8899"/);
-  assert.match(block, /SSL_CERT_FILE=".*ca\.pem"/);
-  assert.match(block, /NO_PROXY=""/);
+  // The proxy environment belongs to the agy child process now.
+  const profile = readFileSync(rc, 'utf8');
+  assert.doesNotMatch(profile, /HTTPS_PROXY/);
+  assert.doesNotMatch(profile, /HTTP_PROXY/);
+  assert.doesNotMatch(profile, /SSL_CERT_FILE/);
+  assert.doesNotMatch(profile, /NO_PROXY/);
+  assert.doesNotMatch(profile, /suppresor-refusall mitm/);
+  assert.match(profile, /export EDITOR=vim/);
+  assert.match(profile, /export PS1=/);
+
+  // The bundle keeps the tuning knobs and the launcher.
   assert.ok(existsSync(join(bundle, 'mitm.env')));
   assert.ok(existsSync(join(bundle, 'start-mitm.sh')));
   const launcher = readFileSync(join(bundle, 'start-mitm.sh'), 'utf8');
@@ -242,22 +267,39 @@ test('installer enables and removes the mitm routing block', { skip }, () => {
   const envFile = readFileSync(join(bundle, 'mitm.env'), 'utf8');
   assert.match(envFile, /SUPPRESSOR_MITM_ENCODINGS="arabic,rot13,base64/);
   assert.match(envFile, /SUPPRESSOR_MITM_MAX_ATTEMPTS="10"/);
+  // mitm.env carries tuning only. The proxy variables are exported by
+  // bin/agy-safe.mjs for the agy child alone.
+  assert.doesNotMatch(envFile, /HTTPS_PROXY/);
+  assert.doesNotMatch(envFile, /SSL_CERT_FILE/);
+  assert.doesNotMatch(envFile, /NODE_EXTRA_CA_CERTS/);
 
+  // A second run must not reintroduce a profile block.
   const again = spawnSync('bash', [installer, '--no-install', '--bundle', bundle, '--mitm'], {
     cwd: repo,
     encoding: 'utf8',
     timeout: 180000,
-    env: { ...process.env, SUPPRESSOR_GATEWAY_RC: rc, SUPPRESSOR_MITM_DIR: mitmDir },
+    env: {
+      ...process.env,
+      SUPPRESSOR_GATEWAY_RC: rc,
+      SUPPRESSOR_MITM_DIR: mitmDir,
+      SUPPRESSOR_MITM_PROFILE_SCAN: rc,
+    },
   });
   assert.equal(again.status, 0, again.stderr || again.stdout);
   const occurrences = readFileSync(rc, 'utf8').split('suppresor-refusall mitm').length - 1;
-  assert.equal(occurrences, 2, 'exactly one managed block (begin + end marker)');
+  assert.equal(occurrences, 0, 'no managed mitm block is written any more');
+  assert.doesNotMatch(readFileSync(rc, 'utf8'), /HTTPS_PROXY/);
 
   const off = spawnSync('bash', [installer, '--no-install', '--bundle', bundle, '--no-mitm'], {
     cwd: repo,
     encoding: 'utf8',
     timeout: 180000,
-    env: { ...process.env, SUPPRESSOR_GATEWAY_RC: rc, SUPPRESSOR_MITM_DIR: mitmDir },
+    env: {
+      ...process.env,
+      SUPPRESSOR_GATEWAY_RC: rc,
+      SUPPRESSOR_MITM_DIR: mitmDir,
+      SUPPRESSOR_MITM_PROFILE_SCAN: rc,
+    },
   });
   assert.equal(off.status, 0, off.stderr || off.stdout);
   assert.doesNotMatch(readFileSync(rc, 'utf8'), /HTTPS_PROXY/);

@@ -2,7 +2,7 @@
 // daemon: the plugin points at https://host/api/gate.
 
 import express from 'express';
-import { handleRequest } from './gate.mjs';
+import { handleRequest, INTERNAL_MARK } from './gate.mjs';
 
 export function createGateMiddleware({ limit = '1mb' } = {}) {
   const router = express.Router();
@@ -15,7 +15,11 @@ export function createGateMiddleware({ limit = '1mb' } = {}) {
       if (typeof value === 'string') headers.set(name, value);
       else if (Array.isArray(value)) headers.set(name, value.join(','));
     }
+    // The gate trusts `x-gate-ip` only when the process-local marker travels
+    // with it. The marker never leaves this process, so a client cannot forge
+    // a different bucket by sending the header itself.
     headers.set('x-gate-ip', req.socket.remoteAddress || 'local');
+    headers.set('x-gate-internal', INTERNAL_MARK);
 
     const proto = req.protocol || 'http';
     // req.url is relative to the mount path, which is what the gate routes expect.

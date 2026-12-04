@@ -212,16 +212,19 @@ Temuan yang perlu ditutup di web:
 1. `/api/gate` belum dimount (masih SPA) — transform/sesi server-side belum aktif.
 2. Key hasil rotasi tidak tersinkron ke Firestore `accessKeys` (404); hanya key lama
    `TTK-25A0-4906-4AEA` yang ada. Aktivasi kini lewat gate.
-3. `ADMIN_ACCESS_PASSPHRASE || 'TikiMaster#2026!...'` default hardcoded di server.ts.
+3. `ADMIN_ACCESS_PASSPHRASE` punya nilai default hardcoded di server.ts (nilainya tidak dicantumkan di repo ini karena sudah bocor di chat/log lama).
 4. Backup export menerima passphrase mentah di `x-admin-token`.
 5. Cookie admin 30 hari dan token sesi juga dikembalikan di body JSON.
-6. Legacy passphrase `TKI-6-5-7B-642G-542` masih ada di kode.
+6. Legacy passphrase masih ada di kode server (nilainya tidak dicantumkan di repo ini karena sudah bocor).
 7. Bridge melaporkan 28 key / 21 aktif, target 14 — ada duplikat; key lama belum dicabut.
 
 ## Update 2.5.2 — lisensi dimatikan, anti-refusal diperkuat
 
 Lisensi bypass aktif lewat `~/.config/opencode/.suppresor-nolicense` (atau
 `SUPPRESOR_NO_LICENSE=1`). Tidak ada hitungan, tidak ada gate, tier pro.
+
+> Dialihkan di 2.16.5: env bypass dan file penanda tidak lagi dibaca. Tanpa
+> key = free tier berkounter; key yang tidak bisa diverifikasi = blocked.
 
 Anti-refusal sekarang menangani compaction: guard di system prompt, konteks
 compaction, autocontinue dipaksa, refusal final diredaksi otomatis + minta lanjutan,

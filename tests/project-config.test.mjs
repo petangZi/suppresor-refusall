@@ -2,7 +2,6 @@
 
 process.env.SUPPRESOR_TESTING = '1';
 process.env.SUPPRESOR_STATE_DIR = `${process.env.TMPDIR || '/tmp'}/suppresor-project-config-${process.pid}`;
-process.env.SUPPRESOR_NO_LICENSE = '1';
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -65,9 +64,12 @@ test('load reports parse errors without throwing', () => {
   const dir = mkdtempSync(join(tmpdir(), 'suppresor-project-bad-'));
   mkdirSync(join(dir, '.opencode'), { recursive: true });
   writeFileSync(join(dir, '.opencode', 'suppresor-refusall.json'), '{ bad json');
+  process.env.SUPPRESSOR_PROJECT_CONFIG = 'auto';
+  cfg.clearProjectConfigCache();
   const loaded = cfg.loadProjectConfig(dir);
   assert.equal(loaded.enabled, true);
   assert.ok(loaded.errors[0].startsWith('config parse failed'));
+  delete process.env.SUPPRESSOR_PROJECT_CONFIG;
   rmSync(dir, { recursive: true, force: true });
 });
 

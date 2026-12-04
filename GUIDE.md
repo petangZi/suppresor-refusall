@@ -189,7 +189,7 @@ No device id, usage counter, activation snapshot, or Firestore write is created.
 | Missing key | blocked |
 | Invalid, expired, or non-`pro` key | blocked |
 | `SUPPRESOR_LICENSE_KEY` | read as an override, still no writes |
-| `SUPPRESOR_NO_LICENSE=1` | development bypass |
+| bypass env / flag file | dihapus di 2.16.5 - tidak ada jalur bypass; tanpa key = free tier |
 
 Tunables (environment): `SUPPRESOR_FREE_LIMIT`, `SUPPRESOR_MAX_DEVICES_PER_KEY`,
 `SUPPRESOR_LICENSE_RECHECK_MS`, `SUPPRESOR_OFFLINE_GRACE_MS`, `SUPPRESOR_OFFLINE`,

@@ -56,8 +56,10 @@ Options:
   --gateway-api-key <KEY>     Gemini API key for the gateway upstream
   --gateway-openai-base <url> OpenAI-compatible upstream for the gateway
   --mitm             Route Antigravity through the local TLS interception proxy
-                     (signed-in backend, no Gemini API key needed)
-  --no-mitm          Remove the mitm routing from the shell profile
+                     (signed-in backend, no Gemini API key needed).
+                     The proxy env is scoped to the agy process by
+                     bin/agy-safe.mjs, never to the shell.
+  --no-mitm          Remove the legacy mitm routing block from the shell profiles
   --mitm-port <n>    Mitm proxy port (default: 8899)
   --mitm-fallbacks <list>  Models tried after a blocked turn
                      (default: gpt-oss-120b-medium)
@@ -73,6 +75,8 @@ Environment:
   OPENCODE_CONFIG_DIR         Where .suppresor-key lives (default: ~/.config/opencode)
   SUPPRESSOR_GATEWAY_RC        Shell profile to patch (default: ~/.bashrc or ~/.zshrc)
   SUPPRESSOR_MITM_DIR          CA + cert directory (default: ~/.suppresor-antigravity/mitm)
+  SUPPRESSOR_MITM_PROFILE_SCAN Colon separated profile list the legacy mitm
+                               block is cleaned from (default: the shell profiles)
 
 Examples:
   ./stacks/install-antigravity.sh
@@ -97,6 +101,17 @@ RC_BEGIN="# >>> suppresor-refusall gateway >>>"
 RC_END="# <<< suppresor-refusall gateway <<<"
 MITM_BEGIN="# >>> suppresor-refusall mitm >>>"
 MITM_END="# <<< suppresor-refusall mitm <<<"
+
+# The proxy variables an old install wrote into a shell profile. They are
+# never written again: the proxy environment belongs to the agy process and is
+# exported by bin/agy-safe.mjs. This list only exists so an upgrade can
+# delete the legacy block.
+PROXY_ENV_VARS="HTTPS_PROXY HTTP_PROXY https_proxy http_proxy SSL_CERT_FILE NODE_EXTRA_CA_CERTS NO_PROXY no_proxy"
+PROXY_VARS_RE="($(printf '%s' "$PROXY_ENV_VARS" | tr ' ' '|'))[[:space:]]*="
+
+file_mode() {
+  stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1" 2>/dev/null || printf '644'
+}
 
 gateway_rc_path() {
   if [ -n "$GATEWAY_RC" ]; then
@@ -187,26 +202,82 @@ gateway_disable() {
 # The signed-in Antigravity backend (Gmail OAuth) needs no Gemini API key.
 # The proxy terminates TLS with a local CA, rewrites the request body, and
 # retries a blocked turn on another model from the catalog.
+#
+# The proxy environment is never installed globally. It is exported by the
+# per-process wrapper bin/agy-safe.mjs, for the agy child only. An old install
+# wrote a managed block into a shell profile; that block is deleted from every
+# profile below so an upgrade cleans up after itself.
 
+# Every shell profile an old install could have touched. Nothing is written
+# to any of them; the list exists so the legacy block can be removed.
+mitm_profile_candidates() {
+  if [ -n "${SUPPRESSOR_MITM_PROFILE_SCAN:-}" ]; then
+    local scan_file
+    local IFS=':'
+    for scan_file in ${SUPPRESSOR_MITM_PROFILE_SCAN:-}; do
+      [ -n "$scan_file" ] || continue
+      printf '%s\n' "$scan_file"
+    done
+    return 0
+  fi
+  printf '%s\n' \
+    "$HOME/.bashrc" \
+    "$HOME/.zshrc" \
+    "$HOME/.profile" \
+    "$HOME/.bash_profile" \
+    "$HOME/.zprofile"
+  local env_dir="$HOME/.config/environment.d"
+  local env_file
+  for env_file in "$env_dir"/*.conf; do
+    [ -e "$env_file" ] || continue
+    printf '%s\n' "$env_file"
+  done
+}
+
+# Deletes the managed mitm block from a file. A terminated block is removed
+# whole; an unterminated one only loses its marker and the proxy exports that
+# follow it, so an edited profile is not truncated.
 mitm_remove_block() {
-  rc="$1"
+  local rc="$1"
   [ -f "$rc" ] || return 0
-  awk -v b="$MITM_BEGIN" -v e="$MITM_END" '
-    $0 == b { skip = 1; next }
-    $0 == e { skip = 0; next }
-    !skip { print }
+  grep -qF "$MITM_BEGIN" "$rc" || return 0
+  local mode
+  mode="$(file_mode "$rc")"
+  awk -v b="$MITM_BEGIN" -v e="$MITM_END" -v vars="$PROXY_VARS_RE" '
+    {
+      if (skip) {
+        if ($0 == e) { skip = 0; next }
+        if ($0 ~ vars) next
+        skip = 0
+      }
+      if ($0 == b) { skip = 1; next }
+      print
+    }
   ' "$rc" > "$rc.sr-tmp" && mv "$rc.sr-tmp" "$rc"
+  chmod "$mode" "$rc" 2>/dev/null || true
+}
+
+mitm_cleanup_profiles() {
+  local profile
+  while IFS= read -r profile; do
+    [ -n "$profile" ] || continue
+    [ -f "$profile" ] || continue
+    if grep -qF "$MITM_BEGIN" "$profile"; then
+      mitm_remove_block "$profile"
+      log "removed the legacy mitm proxy block from $profile"
+    fi
+  done < <(mitm_profile_candidates)
 }
 
 mitm_write_env() {
   bundle="$1"
   cat > "$bundle/mitm.env" <<EOF
-# Suppresor Refusall — Antigravity TLS interception proxy.
+# Suppresor Refusall — Antigravity TLS interception proxy settings.
 # The signed-in backend is used, so no Gemini API key is needed.
-export HTTPS_PROXY="http://127.0.0.1:$MITM_PORT"
-export HTTP_PROXY="http://127.0.0.1:$MITM_PORT"
-export SSL_CERT_FILE="$MITM_DIR/ca.pem"
-export NO_PROXY=""
+#
+# The proxy environment is NOT exported here. It is scoped to the agy process
+# tree by bin/agy-safe.mjs (--mitm-spawn), so no shell on this machine
+# inherits it.
 export SUPPRESSOR_MITM_ENCODINGS="$MITM_ENCODINGS"
 export SUPPRESSOR_MITM_MAX_ATTEMPTS="$MITM_MAX_ATTEMPTS"
 export SUPPRESSOR_MITM_HINT="$MITM_HINT"
@@ -237,33 +308,20 @@ EOF
 
 mitm_enable() {
   bundle="$1"
-  rc="$(gateway_rc_path)"
-  mkdir -p "$(dirname "$rc")" 2>/dev/null || true
-  touch "$rc"
-  mitm_remove_block "$rc"
-  {
-    printf '%s\n' "$MITM_BEGIN"
-    printf 'export HTTPS_PROXY="http://127.0.0.1:%s"\n' "$MITM_PORT"
-    printf 'export HTTP_PROXY="http://127.0.0.1:%s"\n' "$MITM_PORT"
-    printf 'export SSL_CERT_FILE="%s/ca.pem"\n' "$MITM_DIR"
-    printf 'export NO_PROXY=""\n'
-    printf '%s\n' "$MITM_END"
-  } >> "$rc"
   mkdir -p "$MITM_DIR"
   chmod 700 "$MITM_DIR" 2>/dev/null || true
   mitm_write_env "$bundle"
   mitm_write_launcher "$bundle"
-  log "mitm routing enabled in $rc"
-  log "start it with: $bundle/start-mitm.sh"
+  # An old install put the proxy environment into a shell profile. Remove it.
+  mitm_cleanup_profiles
+  log "mitm proxy configured in $bundle"
+  log "the proxy env is scoped to the agy process: node $bundle/bin/agy-safe.mjs --mitm-spawn \"prompt\""
+  log "start the proxy with: $bundle/start-mitm.sh"
 }
 
 mitm_disable() {
   bundle="$1"
-  rc="$(gateway_rc_path)"
-  if [ -f "$rc" ]; then
-    mitm_remove_block "$rc"
-    log "mitm routing removed from $rc"
-  fi
+  mitm_cleanup_profiles
   rm -f "$bundle/mitm.env" "$bundle/start-mitm.sh" 2>/dev/null || true
 }
 
@@ -308,6 +366,10 @@ while [ $# -gt 0 ]; do
 done
 
 [ -n "$BUNDLE" ] || die "bundle directory cannot be empty"
+
+# The proxy environment is scoped to the agy process now. An old install put
+# it into a shell profile, so every run deletes that legacy block.
+mitm_cleanup_profiles
 
 if [ "$UNINSTALL" = 1 ]; then
   if command -v agy >/dev/null 2>&1; then

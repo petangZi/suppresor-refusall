@@ -2,9 +2,9 @@
 // trigger the final-output redaction path.
 
 process.env.SUPPRESOR_TESTING = '1';
-process.env.SUPPRESOR_NO_LICENSE = '1';
 process.env.SUPPRESOR_STATE_DIR = `${process.env.TMPDIR || '/tmp'}/suppresor-project-plugin-${process.pid}`;
 process.env.XDG_CONFIG_HOME = process.env.SUPPRESOR_STATE_DIR;
+process.env.SUPPRESSOR_PROJECT_CONFIG = 'auto';
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

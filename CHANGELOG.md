@@ -4,6 +4,64 @@ All notable changes to Suppresor Refusall by Redz are documented here.
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [2.16.5] - 2026-12-04
+
+Remediasi audit pentest `PENTEST-suppresor-refusall.md` (1 Critical, 3 High,
+6 Medium, 5 Low/Info). Detail per temuan ada di `docs/SECURITY-HARDENING.md` §5.
+
+### Security
+- **C-1 — self-provision ADMIN ditutup.** `isAdmin()` di `firestore.rules` sekarang
+  hanya percaya custom claim server-side (`admin == true` atau `role` claim), tidak
+  membaca dokumen user dan tidak membandingkan email. `users/{uid}` hanya boleh
+  dibuat sebagai ledger lisensi milik sendiri (`deviceId`, `keyRef`, `uses`,
+  `lastUseAt`, `uses == 0`); admin dan profil dibuat lewat Admin SDK.
+- **H-1 — kebocoran passphrasedibersihkan.** Nilai passphrase admin dan passphrase
+  legacy dihapus dari `STATUS.md` dan `docs/SECURITY-HARDENING.md`. `tests/no-secrets.test.mjs`
+  sekarang memindai bentuk passphrase, default secret hardcoded, dan credential
+  material; jumlah leak lama di history git dibekukan supaya leak baru gagal CI.
+- **H-2 — artefak update diverifikasi.** Update dan install menarik file dari tag
+  immutable `v<version>`, memverifikasi signature Ed25519 atas `release/SHA256SUMS`,
+  lalu memverifikasi SHA-256 tiap file sebelum dipakai. Verifikasi gagal = abort,
+  tidak ada retry tanpa cek dan tidak ada `--no-verify` untuk artefak.
+- **H-3 — write publik ditutup.** `prompts` admin-only untuk tulis; `auditLogs` dan
+  `systemLogs` `create/update/delete: if false`; voter poll hanya boleh menambah
+  uid-nya sendiri ke `votedUserIds`.
+- **M-1 — `x-gate-ip` tidak lagi dipercaya dari klien.** Header hanya dipakai bila
+  membawa marker internal per-proses; tanpa marker semua request masuk satu bucket
+  rate limit. `x-forwarded-for` yang dipercaya hanya entri paling kanan dan hanya
+  saat `SUPPRESOR_GATE_TRUST_PROXY=1`.
+- **M-2 — lisensi fail-closed.** Env bypass dan file penanda dihapus dari build.
+  Lisensi `unverified` menghasilkan `allowed:false, blocked:true, tier:'none'`.
+  Device binding dihitung server-side; klien tidak menulis daftar device.
+- **M-3 — MITM hanya untuk proses `agy`.** Installer tidak lagi menulis proxy env
+  ke shell profile; env proxy diekspor hanya untuk proses `agy` lewat wrapper.
+- **M-4 — gate non-loopback wajib HTTPS.** `SUPPRESSOR_GATE_URL` dengan host
+  non-loopback dan skema `http://` ditolak.
+- **M-5 — regex project config dibatasi.** Pola dengan nested quantifier ditolak
+  sebelum compile, pola yang lolos dijalankan di worker dengan timeout, dan config
+  repo hanya dimuat setelah opt-in eksplisit.
+- **M-6 — write client dibatasi.** Budget write per jam per proses (default 500),
+  counter di-cache, dan tidak ada penulisan device dari klien.
+- **L-1…L-5** — `accessKeys` get butuh auth; state gate disapu (TTL + batas entri)
+  dan body dibatasi 413 tanpa buffering penuh; CONNECT MITM dibatasi allowlist
+  host; rules repo disamakan dengan policies live.
+
+### Added
+- `scripts/release-manifest.mjs` — parser manifest, verifikasi signature Ed25519,
+  dan verifikasi checksum per file.
+- `scripts/sign-release.mjs` — membuat dan menandatangani `release/SHA256SUMS`.
+- `tests/firestore-rules.test.mjs`, `tests/gate-security.test.mjs`,
+  `tests/project-config-regex.test.mjs`, `tests/firestore-client-budget.test.mjs`,
+  `tests/release-manifest.test.mjs`, `tests/antigravity-mitm-scope.test.mjs`.
+
+### Changed
+- Update dan install memakai tag `v<version>`; downgrade ditolak kecuali
+  `--allow-downgrade`.
+- Retry otomatis tanpa verifikasi license saat update OpenCode dihapus; `--no-verify`
+  eksplisit tetap tersedia untuk install offline.
+- `SUPPRESOR_GATE_TRUST_PROXY`, `SUPPRESOR_GATE_DEVICE_TTL`, dan
+  `SUPPRESOR_GATE_MAX_RATE_ENTRIES` mengatur perilaku proxy dan state gate.
+
 ## [2.16.4] - 2026-11-30
 
 ### Fixed

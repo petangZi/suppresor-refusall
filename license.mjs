@@ -39,14 +39,22 @@ const devicePath = join(cfgDir, '.suppresor-device');
 const licensePath = join(cfgDir, '.suppresor-license');
 const shadowPath = join(cfgDir, '.suppresor-uses');
 const installMarkerPath = join(cfgDir, '.suppresor-install');
-const noLicensePath = join(cfgDir, '.suppresor-nolicense');
-
-function licenseDisabled() {
-  return process.env.SUPPRESOR_NO_LICENSE === '1' || existsSync(noLicensePath);
-}
+// No bypass switch: the entitlement gate has no "off" position. The free tier
+// below the gate is the supported unlicensed path.
 
 function log(msg) {
   if (process.env.SUPPRESOR_DEBUG === '1') console.error(`suppresor-license: ${msg}`);
+}
+
+// The gate carries the license key and the session token, so a non-loopback
+// gate URL must be HTTPS. A rejected URL is a configuration error, not a
+// reason to send the key over plaintext and not a reason to crash the plugin.
+function gateEndpoint() {
+  try {
+    return { url: gateUrl(), error: null };
+  } catch (e) {
+    return { url: null, error: e.message };
+  }
 }
 
 function write600(p, text) {
@@ -132,7 +140,6 @@ export function gateState() {
 }
 
 export function allowedNow() {
-  if (licenseDisabled()) return true;
   if (keyGateRequired()) return snapshot.allowed === true;
   return snapshot.allowed !== false && snapshot.blocked !== true;
 }
@@ -157,12 +164,11 @@ function notify(level, title, message) {
 }
 
 export function showFreeWarning(usesLeft) {
-  if (licenseDisabled() || usesLeft > 3) return;
+  if (usesLeft > 3) return;
   notify('warn', `free plan · ${usesLeft}/${FREE_LIMIT} left`, 'activate with /suppresor-refusall key <KEY>');
 }
 
 export function showLimitReached(reason) {
-  if (licenseDisabled()) return;
   notify('error', 'enforcement off · limit reached', reason || `free plan ${FREE_LIMIT}/${FREE_LIMIT}`);
 }
 
@@ -255,16 +261,9 @@ async function validateLegacyKeyDoc(client, keyStr, did) {
       return { ok: false, message: `maksimal ${MAX_DEVICES_PER_KEY} device per key` };
     }
   }
-  if (!key.devices.includes(did)) {
-    try {
-      await client.setDocument('accessKeys', docId, {
-        devices: [...key.devices, did],
-        lastUseAt: { __timestamp: new Date().toISOString() },
-      }, { merge: true });
-    } catch (e) {
-      log(`device register skipped: ${e.message}`);
-    }
-  }
+  // Device binding is server side. The client never writes the device list:
+  // an anonymous client could otherwise register unlimited devices and burn
+  // write quota. The gate or bridge owns the device registry.
   return { ok: true, tier: key.tier, keyRef: docId, message: `key valid — tier ${key.tier}` };
 }
 
@@ -283,7 +282,6 @@ async function remoteRevocationCheck(activation) {
 // ---- public API -------------------------------------------------------------
 
 export async function activateDevice(keyStr) {
-  if (licenseDisabled()) return { ok: true, tier: 'pro', message: 'license bypass aktif' };
   if (keyGateRequired()) {
     return { ok: false, message: 'mode read-only — key hanya dibaca, tidak disimpan saat runtime' };
   }
@@ -318,7 +316,11 @@ export async function activateDevice(keyStr) {
     return { ok: false, message: 'mode offline: hanya key format SRK1.<payload>.<signature> yang bisa diaktivasi' };
   }
 
-  if (gateUrl()) {
+  const gate = gateEndpoint();
+  if (gate.error) {
+    return { ok: false, message: `gate url ditolak: ${gate.error}` };
+  }
+  if (gate.url) {
     const verified = await gateVerify(trimmed).catch(() => null);
     if (verified && verified.ok) {
       const exp = typeof verified.expiresAt === 'string' ? Math.floor(Date.parse(verified.expiresAt) / 1000) : undefined;
@@ -386,22 +388,6 @@ async function serverTruth(client, did) {
 }
 
 export async function spendUse() {
-  if (licenseDisabled()) {
-    snapshot = {
-      tier: 'pro',
-      allowed: true,
-      blocked: false,
-      origin: 'bypass',
-      uses: 0,
-      usesLeft: 9999,
-      needsSync: false,
-      checkedAt: Date.now(),
-      message: 'license bypass aktif',
-    };
-    if (!keyGateRequired()) saveSnapshot();
-    return snapshot;
-  }
-
   if (keyGateRequired()) {
     snapshot = await readOnlyLicenseStateAsync();
     if (!snapshot.allowed) showLimitReached(snapshot.message);
@@ -417,7 +403,14 @@ export async function spendUse() {
 
   // Gateway is authoritative when reachable: server counts free sessions, enforces
   // device caps and revocations. Local state is the fallback, not the source of truth.
-  if (gateUrl()) {
+  const gate = gateEndpoint();
+  if (gate.error) {
+    // A misconfigured gate URL must not leak the key and must not take the
+    // plugin down: the local counter keeps the free tier honest.
+    log(`gate url ditolak, lanjut mode lokal: ${gate.error}`);
+    console.error(`suppresor ! gate url ditolak — lanjut mode lokal: ${gate.error}`);
+  }
+  if (gate.url) {
     const gateKey = snapshot.activation && (snapshot.activation.type === 'signed' || snapshot.activation.type === 'firestore')
       ? snapshot.activation.key
       : null;

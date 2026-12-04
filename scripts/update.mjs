@@ -23,12 +23,16 @@
 // exercised against a local mock server.
 //
 //   SUPPRESSOR_UPDATE_REPO      repo to check (default petangZi/suppresor-refusall)
-//   SUPPRESSOR_UPDATE_BRANCH    branch to check (default main)
+//   SUPPRESSOR_UPDATE_BRANCH    branch used for version discovery only (default main)
 //   SUPPRESSOR_UPDATE_API       GitHub API base (default https://api.github.com)
 //   SUPPRESSOR_UPDATE_RAW       raw file base (default https://raw.githubusercontent.com)
 //   SUPPRESSOR_UPDATE_INSTALLER path to install.mjs (default: bundled, then downloaded)
 //   SUPPRESSOR_STATE_DIR        state dir (default ~/.suppresor-refusall)
 //   OPENCODE_CONFIG_DIR         OpenCode config dir (default ~/.config/opencode)
+//
+// The branch is metadata only. Every executable artifact is fetched from the
+// immutable release tag v<version> and verified against the signed release
+// manifest before it is written or executed.
 
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -46,6 +50,15 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  MANIFEST_PATH,
+  SIGNATURE_PATH,
+  activePublicKey,
+  assertFileHash,
+  parseManifest,
+  releaseTag,
+  verifyManifestSignature,
+} from "./release-manifest.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "..");
@@ -253,14 +266,18 @@ export function detectTargets(options = {}) {
 
 // -------------------------------------------------------------- fetching --
 
-async function fetchText(url, { timeout = 20000 } = {}) {
+async function fetchBytes(url, { timeout = 20000 } = {}) {
   const response = await fetch(url, {
     redirect: "follow",
     headers: { "user-agent": `suppresor-refusall-update/${localVersion()}` },
     signal: AbortSignal.timeout(timeout),
   });
   if (!response.ok) throw new Error(`HTTP ${response.status} for ${url}`);
-  return response.text();
+  return Buffer.from(await response.arrayBuffer());
+}
+
+async function fetchText(url, options = {}) {
+  return (await fetchBytes(url, options)).toString("utf8");
 }
 
 export async function fetchLatestVersion(options = {}) {
@@ -280,6 +297,8 @@ export async function fetchLatestVersion(options = {}) {
     errors.push(`release: ${error.message}`);
   }
 
+  // METADATA ONLY: the branch is read to discover the latest version. No
+  // executable artifact is ever fetched from a branch ref.
   try {
     const body = await fetchText(`${rawBase}/${repo}/${branch}/package.json`);
     const json = JSON.parse(body);
@@ -294,12 +313,50 @@ export async function fetchLatestVersion(options = {}) {
   throw new Error(`cannot resolve latest version (${errors.join("; ")})`);
 }
 
+// Refuses a release that is older than the updater itself. A downgrade is
+// only allowed when the operator asks for it explicitly.
+export function assertNotDowngrade(remoteVersion, allowDowngrade = false) {
+  const local = localVersion();
+  if (!allowDowngrade && compareVersions(remoteVersion, local) < 0) {
+    throw new Error(`refusing to downgrade from local version ${local} to ${remoteVersion}; pass --allow-downgrade to override`);
+  }
+}
+
+// Fetches the signed manifest of an immutable tag. The signature is checked
+// before the manifest is trusted, and the manifest is checked before any
+// artifact is fetched.
+export async function resolveRelease(options = {}) {
+  const repo = options.repo || DEFAULT_REPO;
+  const rawBase = (options.rawBase || DEFAULT_RAW).replace(/\/$/, "");
+  const version = String(options.version || "").trim();
+  if (!version) throw new Error("release version is required to resolve the release manifest");
+  const tag = options.tag || releaseTag(version);
+
+  const manifestBytes = await fetchBytes(`${rawBase}/${repo}/${tag}/${MANIFEST_PATH}`, { timeout: options.timeout || 30000 });
+  const signatureBytes = await fetchBytes(`${rawBase}/${repo}/${tag}/${SIGNATURE_PATH}`, { timeout: options.timeout || 30000 });
+  const manifestText = manifestBytes.toString("utf8");
+  const signatureText = signatureBytes.toString("utf8");
+
+  if (!verifyManifestSignature(manifestText, signatureText, activePublicKey())) {
+    throw new Error(`release manifest signature verification failed for ${tag} (${MANIFEST_PATH})`);
+  }
+
+  const manifest = parseManifest(manifestText);
+  return { version: version.replace(/^v/, ""), tag, manifest, manifestText };
+}
+
+// Downloads one artifact from the immutable tag and verifies it against the
+// signed manifest BEFORE the bytes reach the disk.
 async function downloadFile(relative, destination, options = {}) {
   const repo = options.repo || DEFAULT_REPO;
-  const branch = options.branch || DEFAULT_BRANCH;
   const rawBase = (options.rawBase || DEFAULT_RAW).replace(/\/$/, "");
-  const url = `${rawBase}/${repo}/${branch}/${relative.replace(/\\/g, "/")}`;
-  const body = await fetchText(url, { timeout: options.timeout || 30000 });
+  const tag = options.tag || (options.version ? releaseTag(options.version) : null);
+  if (!tag) throw new Error("release tag is required before downloading artifacts");
+  if (!options.manifest) throw new Error("release manifest is required before downloading artifacts");
+
+  const url = `${rawBase}/${repo}/${tag}/${relative.replace(/\\/g, "/")}`;
+  const body = await fetchBytes(url, { timeout: options.timeout || 30000 });
+  assertFileHash(options.manifest, relative, body);
   mkdirSync(dirname(destination), { recursive: true });
   writeFileSync(destination, body);
   return destination;
@@ -399,8 +456,9 @@ export async function detectDrift(target, options = {}) {
   if (!pairs.length) return { drifted: false, checked: 0, files: [] };
 
   const repo = options.repo || DEFAULT_REPO;
-  const branch = options.branch || DEFAULT_BRANCH;
   const rawBase = (options.rawBase || DEFAULT_RAW).replace(/\/$/, "");
+  const tag = options.tag || (options.version ? releaseTag(options.version) : null);
+  if (!tag) throw new Error("release tag is required for drift detection");
   const drifted = [];
   let checked = 0;
 
@@ -409,14 +467,17 @@ export async function detectDrift(target, options = {}) {
       drifted.push({ file: pair.remote, reason: "missing locally" });
       continue;
     }
-    const url = `${rawBase}/${repo}/${branch}/${pair.remote.replace(/\\/g, "/")}`;
+    const url = `${rawBase}/${repo}/${tag}/${pair.remote.replace(/\\/g, "/")}`;
     let remoteBody;
     try {
-      remoteBody = await fetchText(url, { timeout: options.timeout || 30000 });
+      remoteBody = await fetchBytes(url, { timeout: options.timeout || 30000 });
     } catch (error) {
       drifted.push({ file: pair.remote, reason: `unreachable: ${error.message}` });
       continue;
     }
+    // The published bytes must match the signed manifest. A mismatch is a
+    // verification failure, not a drift report.
+    if (options.manifest) assertFileHash(options.manifest, pair.remote, remoteBody);
     checked += 1;
     let localBody;
     try {
@@ -443,9 +504,10 @@ async function updateOpenCode(target, options) {
   } else if (options.local) {
     installer = resolveInstaller(target);
   } else {
-    // Always drive the update with the installer from the published branch,
-    // not the copy that sits inside the installed plugin: that copy can be
-    // the stale one this run is meant to replace.
+    // Always drive the update with the installer from the published tag, not
+    // the copy that sits inside the installed plugin: that copy can be the
+    // stale one this run is meant to replace. The download is verified
+    // against the signed manifest before the file is written.
     tempDir = mkdtempSync(join(tmpdir(), "suppresor-update-"));
     installer = join(tempDir, "install.mjs");
     await downloadFile("install.mjs", installer, options);
@@ -460,33 +522,23 @@ async function updateOpenCode(target, options) {
   if (options.noVerify) baseArgs.push("--no-verify");
   if (options.repo && options.repo !== DEFAULT_REPO) baseArgs.push("--repo", options.repo);
   if (options.branch && options.branch !== DEFAULT_BRANCH) baseArgs.push("--branch", options.branch);
-  if (!options.local) baseArgs.push("--remote");
-
-  const attempt = (args) => run(process.execPath, args, { cwd: dirname(installer) });
-
-  let result = attempt(baseArgs);
-  let warning = "";
-
-  // The license was validated when the target was installed. A license
-  // backend that cannot answer right now must not block a file refresh, so
-  // retry unverified and report what happened.
-  if (result.status !== 0 && !options.noVerify) {
-    const output = `${result.stdout || ""}${result.stderr || ""}`;
-    if (/license key invalid|license server unreachable|key tidak ditemukan/i.test(output)) {
-      const reason = output.split("\n").find((line) => /license key invalid|key tidak ditemukan|license server unreachable/i.test(line))?.trim()
-        || output.split("\n").find((line) => /license/i.test(line))?.trim()
-        || "license check failed";
-      warning = `license check failed, update continued unverified: ${reason}`;
-      result = attempt([...baseArgs, "--no-verify"]);
-    }
+  if (!options.local) {
+    // Pin the installer to the same immutable tag as the rest of the release.
+    baseArgs.push("--remote");
+    if (options.version) baseArgs.push("--version", options.version);
   }
+  if (options.allowDowngrade) baseArgs.push("--allow-downgrade");
+
+  const result = run(process.execPath, baseArgs, { cwd: dirname(installer) });
 
   if (tempDir) rmSync(tempDir, { recursive: true, force: true });
   if (result.status !== 0) {
+    // A failed license check is a failed update. There is no automatic
+    // retry that skips the license check.
     return { ok: false, error: `${result.stdout || ""}${result.stderr || ""}`.trim().slice(0, 800) };
   }
   const version = opencodeInstalledVersion(target.path);
-  return { ok: true, version, warning };
+  return { ok: true, version, warning: "" };
 }
 
 async function updateAntigravity(target, options) {
@@ -608,6 +660,7 @@ export function parseArgs(argv) {
     noVerify: false,
     noInstall: false,
     local: false,
+    allowDowngrade: false,
     configDir: process.env.OPENCODE_CONFIG_DIR || "",
     help: false,
   };
@@ -637,6 +690,7 @@ export function parseArgs(argv) {
       case "--no-verify": out.noVerify = true; break;
       case "--no-install": out.noInstall = true; break;
       case "--local": out.local = true; break;
+      case "--allow-downgrade": out.allowDowngrade = true; break;
       case "--help": case "-h": out.help = true; break;
       default:
         if (arg === "--") continue;
@@ -659,16 +713,22 @@ Options:
   --target <id>       only update this target (opencode, antigravity, stack:<name>)
   --scan <dir>        also look for stack files in <dir>
   --repo <owner/name> repo to check for updates
-  --branch <name>     branch to check (default main)
+  --branch <name>     branch used for version discovery only (default main)
   --api <url>         GitHub API base
   --raw <url>         raw file base
   --config <dir>      OpenCode config dir
   --json              machine-readable output
   --dry-run           report what would change, change nothing
   --no-verify         skip the license check during an OpenCode update
+                      (explicit only; there is no automatic fallback)
   --no-install        build the Antigravity bundle without installing it
   --local             use this checkout as the update source
+  --allow-downgrade   allow a release older than the local version
   -h, --help          show this help
+
+Artifacts always come from the immutable release tag v<version> and are
+verified against the signed release manifest before they are written or run.
+A failed verification aborts the whole run; nothing runs unverified.
 
 Targets:
   opencode     re-runs the universal installer with --repair
@@ -683,12 +743,12 @@ States:
 `);
 }
 
-function printPlan(plan, latest) {
+function printPlan(plan, latest, tag = "") {
   if (!plan.length) {
     console.log(`${YELLOW}no installed target found${NC}`);
     return;
   }
-  console.log(`\n${DIM}latest: ${latest.version} (${latest.source})${NC}`);
+  console.log(`\n${DIM}latest: ${latest.version} (${latest.source})${tag ? ` — pinned to ${tag}` : ""}${NC}`);
   for (const item of plan) {
     const current = item.current || "unknown";
     const label = item.target.harness;
@@ -723,6 +783,18 @@ export async function runUpdate(argv = [], runtime = {}) {
   };
 
   const latest = runtime.latest || await fetchLatestVersion(fetchOptions);
+  assertNotDowngrade(latest.version, args.allowDowngrade);
+
+  // The signed manifest of the immutable tag. Everything below is fetched
+  // from that tag and checked against this manifest.
+  const release = await resolveRelease({ ...fetchOptions, version: latest.version });
+  const artifactOptions = {
+    ...fetchOptions,
+    tag: release.tag,
+    version: release.version,
+    manifest: release.manifest,
+  };
+
   let targets = detectTargets({
     configDir: args.configDir,
     scanDirs: args.scanDirs,
@@ -734,12 +806,13 @@ export async function runUpdate(argv = [], runtime = {}) {
       || target.harness.toLowerCase() === wanted.toLowerCase()));
   }
 
-  const plan = await markDrifted(planUpdates(targets, latest), fetchOptions);
+  const plan = await markDrifted(planUpdates(targets, latest), artifactOptions);
   const outdated = plan.filter((item) => item.state === "outdated" || item.state === "unknown" || item.state === "drifted");
 
   if (args.json) {
     console.log(JSON.stringify({
       latest,
+      tag: release.tag,
       targets: plan.map((item) => ({
         id: item.target.id,
         harness: item.target.harness,
@@ -752,7 +825,7 @@ export async function runUpdate(argv = [], runtime = {}) {
       })),
     }, null, 2));
   } else {
-    printPlan(plan, latest);
+    printPlan(plan, latest, release.tag);
   }
 
   if (args.check) {
@@ -766,10 +839,11 @@ export async function runUpdate(argv = [], runtime = {}) {
   const results = [];
   for (const item of outdated) {
     const result = await applyUpdate(item.target, {
-      ...fetchOptions,
+      ...artifactOptions,
       noVerify: args.noVerify,
       noInstall: args.noInstall,
       local: args.local,
+      allowDowngrade: args.allowDowngrade,
     });
     results.push({ id: item.target.id, ...result });
     if (result.ok) {

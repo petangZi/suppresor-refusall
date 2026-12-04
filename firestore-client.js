@@ -5,6 +5,11 @@
 // database, so the REST paths always include the named database id — the same
 // mistake `getFirestore()` makes when given no second argument.
 //
+// Writes are metered: every write operation is charged against a per-process,
+// per-hour budget (SUPPRESSOR_FIRESTORE_WRITE_BUDGET, default 500). Anonymous auth
+// means anyone holding the public web API key can drive writes, so once the
+// budget is spent the client throws instead of burning more project quota.
+//
 // Usage:
 //   import { getDocument, setDocument, getCollectionDocs, queryDocs, ensureAnonAuth } from './firestore-client.js';
 //   const doc = await getDocument('accessKeys', 'SRK-XXXX-XXXX-XXXX-XXXX');
@@ -166,6 +171,75 @@ async function ensureAnonAuthInner() {
   return { idToken: tokenState.idToken, uid: tokenState.uid };
 }
 
+// ---- Write budget ----
+// Anonymous auth + a public API key means write amplification is reachable by
+// anyone. The client keeps a local meter: at most SUPPRESSOR_FIRESTORE_WRITE_BUDGET
+// write operations (default 500) per hour, per process. Attempts are charged
+// before the request goes out, so an exhausted budget never reaches the wire.
+
+const WRITE_BUDGET_DEFAULT = 500;
+const WRITE_BUDGET_WINDOW_MS = 60 * 60 * 1000;
+
+const budget = { count: 0, windowStart: Date.now() };
+const counterCacheMap = new Map();
+
+export function writeBudgetLimit() {
+  const raw = process.env.SUPPRESSOR_FIRESTORE_WRITE_BUDGET;
+  if (raw === undefined || raw === null || raw === '') return WRITE_BUDGET_DEFAULT;
+  const n = Number.parseInt(String(raw), 10);
+  if (!Number.isInteger(n) || n < 0) return WRITE_BUDGET_DEFAULT;
+  return n;
+}
+
+export function writeBudgetState() {
+  return {
+    count: budget.count,
+    limit: writeBudgetLimit(),
+    windowStart: budget.windowStart,
+    windowMs: WRITE_BUDGET_WINDOW_MS,
+  };
+}
+
+// Charge `count` write operation(s). Throws once the hourly budget is spent.
+export function recordWrite(count = 1) {
+  const limit = writeBudgetLimit();
+  const now = Date.now();
+  if (now - budget.windowStart >= WRITE_BUDGET_WINDOW_MS) {
+    budget.count = 0;
+    budget.windowStart = now;
+  }
+  const n = Number.isInteger(count) && count > 0 ? count : 1;
+  if (budget.count + n > limit) {
+    throw new Error(`firestore write budget exhausted (${budget.count}/${limit} writes per hour)`);
+  }
+  budget.count += n;
+  return budget.count;
+}
+
+// Local counter cache: `collection/docId/field` -> last known counter value.
+// counterCache() snapshots the cache and clears it; counterCache(key, value)
+// stores one counter so callers that skip the follow-up read still know it.
+export function counterCache(key = null, value = undefined) {
+  if (typeof key === 'string' && key.length > 0) {
+    counterCacheMap.set(key, value);
+    return value;
+  }
+  const out = {};
+  for (const [k, v] of counterCacheMap.entries()) out[k] = v;
+  counterCacheMap.clear();
+  return out;
+}
+
+export function resetWriteBudget() {
+  budget.count = 0;
+  budget.windowStart = Date.now();
+  counterCacheMap.clear();
+}
+
+function counterKey(collection, docId, field) {
+  return `${collection}/${docId}/${field}`;
+}
+
 // ---- Core REST calls ----
 
 function authHeaders(idToken) {
@@ -238,6 +312,7 @@ export async function documentExists(collection, docId) {
 export async function setDocument(collection, docId, data, { merge = true } = {}) {
   const keys = Object.keys(data || {});
   if (keys.length === 0) return null;
+  recordWrite(1);
   const { idToken } = await ensureAnonAuth();
   const payload = { fields: encodeFields(data) };
   if (merge) {
@@ -248,6 +323,7 @@ export async function setDocument(collection, docId, data, { merge = true } = {}
 }
 
 export async function createDocument(collection, data, docId) {
+  recordWrite(1);
   const { idToken } = await ensureAnonAuth();
   const base = /\/documents$/.test(ROOT) ? ROOT : `${ROOT}/documents`;
   const url = docId
@@ -303,7 +379,11 @@ export async function queryDocs(collection, filters = [], opts = {}) {
 }
 
 // Atomic server-side increment via commit fieldTransform (no decrement path by design).
-export async function incrementField(collection, docId, field, by = 1, extraFields = {}) {
+// options.skipRead skips the follow-up read (quota) and returns the locally
+// cached counter value when known, otherwise null.
+export async function incrementField(collection, docId, field, by = 1, extraFields = {}, options = {}) {
+  const { skipRead = false } = options || {};
+  recordWrite(1); // the increment operation
   const { idToken } = await ensureAnonAuth();
   const name = resourceName(collection, docId);
   const writes = [];
@@ -323,10 +403,29 @@ export async function incrementField(collection, docId, field, by = 1, extraFiel
       ],
     },
   });
-  await restJson(`${ROOT}/documents:commit`, {
+  await commitWrites(writes, idToken);
+  const key = counterKey(collection, docId, field);
+  if (skipRead) {
+    const known = counterCacheMap.get(key);
+    if (typeof known === 'number') {
+      const next = known + by;
+      counterCacheMap.set(key, next);
+      return next;
+    }
+    return null;
+  }
+  const doc = await getDocument(collection, docId);
+  const observed = Number(doc ? doc[field] : NaN);
+  if (Number.isFinite(observed)) counterCacheMap.set(key, observed);
+  return doc;
+}
+
+// One commit request = one billed write operation.
+async function commitWrites(writes, idToken) {
+  recordWrite(1);
+  return restJson(`${ROOT}/documents:commit`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders(idToken) },
     body: JSON.stringify({ writes }),
   });
-  return getDocument(collection, docId);
 }
